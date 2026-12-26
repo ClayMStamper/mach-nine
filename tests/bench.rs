@@ -16,7 +16,10 @@ use std::time::Instant;
 fn apply_for_a_job() {
     let exe = std::env::var("MACH9_EXE").unwrap_or(env!("CARGO_BIN_EXE_mach9").into());
     let label = std::env::var("MACH9_LABEL").unwrap_or("dev".into());
-    let runs: usize = std::env::var("MACH9_RUNS").ok().and_then(|r| r.parse().ok()).unwrap_or(1);
+    let runs: usize = std::env::var("MACH9_RUNS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(1);
     let extra = std::env::var("MACH9_ARGS").unwrap_or_default();
     let mut exact = 0;
     for run in 1..=runs {
@@ -40,7 +43,10 @@ fn apply_for_a_job() {
              Why: \"I like fast, careful tools.\" Confirm the information is accurate."
         );
         let start = Instant::now();
-        let limit: u64 = std::env::var("MACH9_LIMIT").ok().and_then(|l| l.parse().ok()).unwrap_or(180);
+        let limit: u64 = std::env::var("MACH9_LIMIT")
+            .ok()
+            .and_then(|l| l.parse().ok())
+            .unwrap_or(180);
         let mut child = Command::new(&exe)
             .args(extra.split_whitespace())
             .arg(&task)
@@ -80,12 +86,25 @@ fn apply_for_a_job() {
         if !ok {
             println!("received: {received:?}");
         }
-        let summary = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-        let mut log = std::fs::OpenOptions::new().create(true).append(true).open("tests/bench.tsv").unwrap();
+        let summary = text
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("tests/bench.tsv")
+            .unwrap();
         writeln!(log, "{label}\t{extra}\t{ok}\t{seconds:.1}\t{summary}").unwrap();
         let _ = std::fs::remove_dir_all(&home);
     }
-    assert_eq!(exact, runs, "every run must submit exactly the right application, once");
+    assert_eq!(
+        exact, runs,
+        "every run must submit exactly the right application, once"
+    );
 }
 
 #[test]
@@ -109,11 +128,21 @@ fn a_loop_does_each_job_once() {
     )
     .unwrap();
     let list = home.join("jobs.txt");
-    std::fs::write(&list, "Tools Programmer\nGameplay Engineer\n# a note\nEngine Programmer\nTools Programmer\n").unwrap();
+    std::fs::write(
+        &list,
+        "Tools Programmer\nGameplay Engineer\n# a note\nEngine Programmer\nTools Programmer\n",
+    )
+    .unwrap();
     // This one was under way when an earlier run died.
-    std::fs::write(home.join("jobs.ledger.tsv"), "1\tstarted\tGameplay Engineer\t\n").unwrap();
-    let _windows: Vec<Browser> =
-        ["/apply/7", "/apply/8", "/apply/9"].iter().map(|p| Browser::open(&site.url(p))).collect();
+    std::fs::write(
+        home.join("jobs.ledger.tsv"),
+        "1\tstarted\tGameplay Engineer\t\n",
+    )
+    .unwrap();
+    let _windows: Vec<Browser> = ["/apply/7", "/apply/8", "/apply/9"]
+        .iter()
+        .map(|p| Browser::open(&site.url(p)))
+        .collect();
     std::thread::sleep(std::time::Duration::from_secs(4));
     let run = || {
         let start = Instant::now();
@@ -125,12 +154,28 @@ fn a_loop_does_each_job_once() {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        println!("{}{:.1}s", String::from_utf8_lossy(&output.stdout), start.elapsed().as_secs_f32());
+        println!(
+            "{}{:.1}s",
+            String::from_utf8_lossy(&output.stdout),
+            start.elapsed().as_secs_f32()
+        );
     };
     run();
-    let ids = || site.received().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
-    println!("{}", std::fs::read_to_string(home.join("jobs.ledger.tsv")).unwrap());
-    assert_eq!(ids(), ["8", "9"], "each once, in order, and not the uncertain one");
+    let ids = || {
+        site.received()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
+    };
+    println!(
+        "{}",
+        std::fs::read_to_string(home.join("jobs.ledger.tsv")).unwrap()
+    );
+    assert_eq!(
+        ids(),
+        ["8", "9"],
+        "each once, in order, and not the uncertain one"
+    );
     for (_, sent) in site.received() {
         assert_eq!(sent["name"], "Ada Practice");
         assert_eq!(sent["sponsor"], "No");

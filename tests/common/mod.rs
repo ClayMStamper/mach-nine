@@ -94,12 +94,20 @@ pub struct Browser {
 impl Browser {
     /// Opens a page in its own window with an empty, temporary profile.
     pub fn open(url: &str) -> Self {
-        let stamp = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let stamp = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap()
+            .as_nanos();
         let profile = std::env::temp_dir().join(format!("mach9-ground-{stamp}"));
         let child = Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
             .arg(format!("--app={url}"))
             .arg(format!("--user-data-dir={}", profile.display()))
-            .args(["--no-first-run", "--disable-sync", "--window-size=1100,900", "--window-position=80,40"])
+            .args([
+                "--no-first-run",
+                "--disable-sync",
+                "--window-size=1100,900",
+                "--window-position=80,40",
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -144,7 +152,10 @@ pub struct Reply {
 impl Tools {
     /// `allowed` seeds the permissions a user would have granted by hand.
     pub fn start(allowed: &str) -> Self {
-        let stamp = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let stamp = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap()
+            .as_nanos();
         let home = std::env::temp_dir().join(format!("mach9-home-{stamp}"));
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("allowed.txt"), allowed).unwrap();
@@ -160,7 +171,12 @@ impl Tools {
             .unwrap();
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
-        Tools { child, input, output, home }
+        Tools {
+            child,
+            input,
+            output,
+            home,
+        }
     }
 
     pub fn call(&mut self, name: &str, arguments: Value) -> Reply {

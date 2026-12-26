@@ -28,14 +28,21 @@ fn until(most: u64, mut done: impl FnMut() -> bool) -> bool {
 /// Equal, or the same letters and digits in a format the page imposed,
 /// as when 5125550147 becomes (512) 555-0147.
 pub fn took(wanted: &str, now: &str) -> bool {
-    let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let bare = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
+    };
     let lines = |s: &str| s.replace("\r\n", "\n").trim_end().to_string();
     if lines(wanted) == lines(now) {
         return true;
     }
     // Only phone-like values may differ in punctuation: elsewhere it matters.
     let phone = !wanted.is_empty()
-        && wanted.chars().all(|c| c.is_ascii_digit() || " +-().".contains(c))
+        && wanted
+            .chars()
+            .all(|c| c.is_ascii_digit() || " +-().".contains(c))
         && wanted.chars().filter(char::is_ascii_digit).count() >= 7;
     phone && bare(wanted) == bare(now)
 }
@@ -47,7 +54,9 @@ pub fn fill(ui: &mut Ui, id: u32, wanted: &Value) -> Outcome {
         return Err(format!("{label} is disabled"));
     }
     if control.password {
-        return Err(format!("{label} is a password field: ask the user to fill it in"));
+        return Err(format!(
+            "{label} is a password field: ask the user to fill it in"
+        ));
     }
     let text = match wanted {
         Value::String(s) => s.clone(),
@@ -71,7 +80,11 @@ fn write(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> Ou
         return write_date(&parts, label, text);
     }
     ui::focus(control);
-    if ui::set_value(control, text) && until(150, || ui::value_now(control).is_some_and(|v| took(text, &v))) {
+    if ui::set_value(control, text)
+        && until(150, || {
+            ui::value_now(control).is_some_and(|v| took(text, &v))
+        })
+    {
         // Give the page a moment to object: some undo what they did not see typed.
         sleep(Duration::from_millis(10));
         if ui::value_now(control).is_some_and(|v| took(text, &v)) {
@@ -86,27 +99,43 @@ fn write(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> Ou
     }) {
         return Ok(());
     }
-    Err(format!("{label} reads {:?} after typing {text:?}", ui::clip(&last, 80)))
+    Err(format!(
+        "{label} reads {:?} after typing {text:?}",
+        ui::clip(&last, 80)
+    ))
 }
 
 /// Year, month and day of `2027-02-01`.
 fn date(text: &str) -> Option<[u32; 3]> {
-    let parts: Vec<u32> = text.trim().split('-').map(|p| p.parse().ok()).collect::<Option<_>>()?;
-    let [year, month, day] = parts[..] else { return None };
-    (year >= 1000 && (1..=12).contains(&month) && (1..=31).contains(&day)).then_some([year, month, day])
+    let parts: Vec<u32> = text
+        .trim()
+        .split('-')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    let [year, month, day] = parts[..] else {
+        return None;
+    };
+    (year >= 1000 && (1..=12).contains(&month) && (1..=31).contains(&day))
+        .then_some([year, month, day])
 }
 
 /// A date box is three boxes. Going by their names, not their order, means the
 /// day and the month cannot be swapped by the user's region.
 fn write_date(parts: &[Control], label: &str, text: &str) -> Outcome {
-    let [year, month, day] = date(text).ok_or_else(|| format!("{label} needs a date like 2027-02-01"))?;
+    let [year, month, day] =
+        date(text).ok_or_else(|| format!("{label} needs a date like 2027-02-01"))?;
     for (name, number, digits) in [("Month", month, 2), ("Day", day, 2), ("Year", year, 4)] {
         let part = parts.iter().find(|p| p.name.starts_with(name));
         let part = part.ok_or_else(|| format!("{label} has no {name} part"))?;
         ui::focus(part);
         desktop::type_text(&format!("{number:0digits$}"), || true);
-        if !until(300, || ui::value_now(part).and_then(|v| v.parse().ok()) == Some(number)) {
-            return Err(format!("{label}: {name} reads {:?}", ui::value_now(part).unwrap_or_default()));
+        if !until(300, || {
+            ui::value_now(part).and_then(|v| v.parse().ok()) == Some(number)
+        }) {
+            return Err(format!(
+                "{label}: {name} reads {:?}",
+                ui::value_now(part).unwrap_or_default()
+            ));
         }
     }
     Ok(())
@@ -119,12 +148,18 @@ fn type_over(ui: &mut Ui, id: u32, text: &str) -> Outcome {
         ui::scroll_to(&control);
     }
     ui::focus(&control);
-    if !until(300, || ui.focused().is_some_and(|f| f.name == control.name && f.kind == control.kind)) {
+    if !until(300, || {
+        ui.focused()
+            .is_some_and(|f| f.name == control.name && f.kind == control.kind)
+    }) {
         let (x, y) = ui.aim(id)?;
         desktop::move_to(x, y, Duration::ZERO);
         desktop::click(false, 1);
         if !until(300, || ui.focused().is_some_and(|f| f.name == control.name)) {
-            return Err(format!("[{id}] {:?} would not take the keyboard", control.name));
+            return Err(format!(
+                "[{id}] {:?} would not take the keyboard",
+                control.name
+            ));
         }
     }
     desktop::press("ctrl+a")?;
@@ -147,7 +182,9 @@ fn switch(ui: &mut Ui, id: u32, label: &str, text: &str) -> Outcome {
         return Ok(());
     }
     if control.kind == "radio" && !want {
-        return Err(format!("{label}: choose another option instead of turning this one off"));
+        return Err(format!(
+            "{label}: choose another option instead of turning this one off"
+        ));
     }
     ui::switch(&control);
     if until(300, || ui::is_on(&control) == Some(want)) {
@@ -156,7 +193,11 @@ fn switch(ui: &mut Ui, id: u32, label: &str, text: &str) -> Outcome {
     let (x, y) = ui.aim(id)?;
     desktop::move_to(x, y, Duration::ZERO);
     desktop::click(false, 1);
-    if until(400, || ui::is_on(&control) == Some(want)) { Ok(()) } else { Err(format!("{label} would not change")) }
+    if until(400, || ui::is_on(&control) == Some(want)) {
+        Ok(())
+    } else {
+        Err(format!("{label} would not change"))
+    }
 }
 
 /// The one option that is meant, or none if that is not certain.
@@ -182,7 +223,11 @@ fn meant(names: &[&str], text: &str) -> Option<usize> {
     }
     // "Austin, Texas, United States" means "Austin, Texas". Only for lists of
     // places like this: elsewhere a dropped word can reverse the meaning.
-    let parts = |s: &str| s.split(',').map(|p| p.trim().to_string()).collect::<Vec<_>>();
+    let parts = |s: &str| {
+        s.split(',')
+            .map(|p| p.trim().to_string())
+            .collect::<Vec<_>>()
+    };
     let wanted = parts(&wanted);
     only(&|name| {
         let name = parts(name);
@@ -192,15 +237,26 @@ fn meant(names: &[&str], text: &str) -> Option<usize> {
 }
 
 fn offered(options: &[Control]) -> String {
-    let names: Vec<String> = options.iter().take(12).map(|o| ui::clip(&o.name, 40)).collect();
-    if names.is_empty() { "nothing was offered".into() } else { format!("offered: {}", names.join(", ")) }
+    let names: Vec<String> = options
+        .iter()
+        .take(12)
+        .map(|o| ui::clip(&o.name, 40))
+        .collect();
+    if names.is_empty() {
+        "nothing was offered".into()
+    } else {
+        format!("offered: {}", names.join(", "))
+    }
 }
 
 /// A question with its choices, answered by the name of the choice.
 fn answer(ui: &mut Ui, group: &Control, label: &str, text: &str) -> Outcome {
     let choices = ui.choices(group);
     let Some(choice) = pick(&choices, text).cloned() else {
-        return Err(format!("{label} has no single choice {text:?} ({})", offered(&choices)));
+        return Err(format!(
+            "{label} has no single choice {text:?} ({})",
+            offered(&choices)
+        ));
     };
     if choice.on.is_some() {
         ui::switch(&choice);
@@ -253,14 +309,20 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
     });
     if !found {
         let _ = desktop::press("escape");
-        return Err(format!("{label} has no single option {text:?} ({})", offered(&seen)));
+        return Err(format!(
+            "{label} has no single option {text:?} ({})",
+            offered(&seen)
+        ));
     }
     // Lists refresh as they load, so choose from the latest.
     sleep(Duration::from_millis(60));
     seen = ui.options();
     let option = pick(&seen, text).ok_or_else(|| format!("{label}: the list changed"))?;
     let (x, y) = option.center();
-    if ui.at(x, y).is_none_or(|under| !squash(&option.name).contains(&squash(&under.name))) {
+    if ui
+        .at(x, y)
+        .is_none_or(|under| !squash(&option.name).contains(&squash(&under.name)))
+    {
         return Err(format!("{label}: {:?} is covered", option.name));
     }
     let name = option.name.clone();
@@ -293,11 +355,17 @@ fn choose_listed(ui: &mut Ui, control: &Control, label: &str, text: &str) -> Out
     });
     let Some(option) = pick(&options, text).cloned() else {
         desktop::press("escape")?;
-        return Err(format!("{label} has no single option {text:?} ({})", offered(&options)));
+        return Err(format!(
+            "{label} has no single option {text:?} ({})",
+            offered(&options)
+        ));
     };
     // Selecting it through accessibility reports success and changes nothing;
     // the keyboard is what the page listens to.
-    let place = options.iter().position(|o| o.name == option.name).unwrap_or(0);
+    let place = options
+        .iter()
+        .position(|o| o.name == option.name)
+        .unwrap_or(0);
     desktop::press("home")?;
     for _ in 0..place {
         desktop::press("down")?;
@@ -307,7 +375,11 @@ fn choose_listed(ui: &mut Ui, control: &Control, label: &str, text: &str) -> Out
         return Ok(());
     }
     let _ = desktop::press("escape");
-    Err(format!("{label} reads {:?} after choosing {:?}", ui::value_now(control).unwrap_or_default(), option.name))
+    Err(format!(
+        "{label} reads {:?} after choosing {:?}",
+        ui::value_now(control).unwrap_or_default(),
+        option.name
+    ))
 }
 
 /// A file field: press it, and answer the Windows file dialog.
@@ -346,8 +418,16 @@ fn attach(ui: &mut Ui, id: u32, label: &str, path: &str) -> Outcome {
         let _ = desktop::press("escape");
         return Err(format!("{label}: the file dialog refused {path:?}"));
     }
-    let wanted = file.file_name().unwrap_or_default().to_string_lossy().to_string();
-    if until(2000, || ui.shows(&wanted)) { Ok(()) } else { Err(format!("{label} does not show {wanted:?}")) }
+    let wanted = file
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    if until(2000, || ui.shows(&wanted)) {
+        Ok(())
+    } else {
+        Err(format!("{label} does not show {wanted:?}"))
+    }
 }
 
 #[cfg(test)]
@@ -360,10 +440,22 @@ mod tests {
         assert_eq!(meant(&places, "austin,  texas"), Some(0));
         assert_eq!(meant(&places, "Austin, Texas, United States"), Some(0));
         assert_eq!(meant(&places, "Austin"), None);
-        assert_eq!(meant(&["Austin, Texas, USA", "Austin, Minnesota, USA"], "Austin, Texas"), Some(0));
+        assert_eq!(
+            meant(
+                &["Austin, Texas, USA", "Austin, Minnesota, USA"],
+                "Austin, Texas"
+            ),
+            Some(0)
+        );
         assert_eq!(meant(&["Yes", "No"], "Not applicable"), None);
         assert_eq!(meant(&["Yes", "Yes, with sponsorship"], "Yes"), Some(0));
-        assert_eq!(meant(&["I have a disability", "I do not have a disability"], "have a disability"), None);
+        assert_eq!(
+            meant(
+                &["I have a disability", "I do not have a disability"],
+                "have a disability"
+            ),
+            None
+        );
         assert_eq!(meant(&[], "x"), None);
     }
 

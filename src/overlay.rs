@@ -188,13 +188,26 @@ pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> 
     ) -> windows::core::HRESULT {
         if message == TDN_CREATED.0 as u32 {
             unsafe {
-                let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                let _ = SetWindowPos(
+                    window,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE,
+                );
                 let _ = SetForegroundWindow(window);
             }
         }
         if message == TDN_TIMER.0 as u32 && limit > 0 && elapsed.0 as isize >= limit * 1000 {
             unsafe {
-                let _ = PostMessageW(Some(window), TDM_CLICK_BUTTON.0 as u32, WPARAM(2), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(window),
+                    TDM_CLICK_BUTTON.0 as u32,
+                    WPARAM(2),
+                    LPARAM(0),
+                );
             }
         }
         windows::core::HRESULT(0)
@@ -202,16 +215,27 @@ pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> 
 
     let (question, detail) = (HSTRING::from(question), HSTRING::from(detail));
     let always = always.map(|a| HSTRING::from(format!("Always allow this\n{a}")));
-    let mut buttons = vec![TASKDIALOG_BUTTON { nButtonID: ONCE, pszButtonText: w!("Allow once") }];
+    let mut buttons = vec![TASKDIALOG_BUTTON {
+        nButtonID: ONCE,
+        pszButtonText: w!("Allow once"),
+    }];
     if let Some(always) = &always {
-        buttons.push(TASKDIALOG_BUTTON { nButtonID: ALWAYS, pszButtonText: PCWSTR(always.as_ptr()) });
+        buttons.push(TASKDIALOG_BUTTON {
+            nButtonID: ALWAYS,
+            pszButtonText: PCWSTR(always.as_ptr()),
+        });
     }
-    buttons.push(TASKDIALOG_BUTTON { nButtonID: NO, pszButtonText: w!("Do not allow") });
+    buttons.push(TASKDIALOG_BUTTON {
+        nButtonID: NO,
+        pszButtonText: w!("Do not allow"),
+    });
     let config = TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         dwFlags: TDF_CALLBACK_TIMER | TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION,
         pszWindowTitle: w!("Mach Nine"),
-        Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: TD_WARNING_ICON },
+        Anonymous1: TASKDIALOGCONFIG_0 {
+            pszMainIcon: TD_WARNING_ICON,
+        },
         pszMainInstruction: PCWSTR(question.as_ptr()),
         pszContent: PCWSTR(detail.as_ptr()),
         cButtons: buttons.len() as u32,

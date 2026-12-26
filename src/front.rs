@@ -79,7 +79,9 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut number = |name: &str| {
-            args.next().and_then(|v| v.parse::<u32>().ok()).ok_or(format!("{name} needs a number"))
+            args.next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .ok_or(format!("{name} needs a number"))
         };
         match arg.as_str() {
             "--fast" => options.model = "claude-haiku-5-5".into(),
@@ -90,7 +92,9 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "--voice" => options.voice = true,
             "--stay" => options.stay = true,
             "-h" | "--help" => return Err(HELP.into()),
-            other if other.starts_with("--") => return Err(format!("unknown option {other}\n\n{HELP}")),
+            other if other.starts_with("--") => {
+                return Err(format!("unknown option {other}\n\n{HELP}"));
+            }
             _ => words.push(arg),
         }
     }
@@ -231,7 +235,8 @@ impl Pilot {
         std::fs::create_dir_all(&state)?;
         let looping = options.each.is_some() || options.repeat.is_some();
         // Unattended, a question must not hold up everything behind it.
-        let ask = std::env::var("MACH9_ASK_SECONDS").unwrap_or(if looping { "120" } else { "0" }.into());
+        let ask =
+            std::env::var("MACH9_ASK_SECONDS").unwrap_or(if looping { "120" } else { "0" }.into());
         let mut env = json!({"MACH9_DIR": state, "MACH9_HOME": home::dir(),
             "MACH9_MOUSE_MS": options.mouse_ms.to_string(), "MACH9_ASK_SECONDS": ask});
         if let Ok(trace) = std::env::var("MACH9_TRACE") {
@@ -251,7 +256,12 @@ impl Pilot {
         let program = std::env::var_os("MACH9_CLAUDE").unwrap_or_else(|| "claude".into());
         let mut child = Command::new(program)
             .args(["-p", "--verbose"])
-            .args(["--input-format", "stream-json", "--output-format", "stream-json"])
+            .args([
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+            ])
             .args(["--model", &options.model, "--effort", "low"])
             .args(["--system-prompt", &system])
             .args(["--tools", ""])
@@ -259,7 +269,11 @@ impl Pilot {
             .args(["--allowedTools", "mcp__mach9__see,mcp__mach9__act"])
             .args(["--permission-mode", "dontAsk"])
             .args(["--setting-sources", ""])
-            .args(["--disable-slash-commands", "--no-chrome", "--no-session-persistence"])
+            .args([
+                "--disable-slash-commands",
+                "--no-chrome",
+                "--no-session-persistence",
+            ])
             .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
             .env("ENABLE_TOOL_SEARCH", "false")
             .env("MCP_CONNECTION_NONBLOCKING", "0")
@@ -278,7 +292,12 @@ impl Pilot {
             }
             let _ = events.send(Event::ClaudeGone(number));
         });
-        Ok(Pilot { number, child, input, state })
+        Ok(Pilot {
+            number,
+            child,
+            input,
+            state,
+        })
     }
 
     fn say(&mut self, message: Value) {
@@ -407,7 +426,8 @@ impl Session {
         }
         TRAVEL.store(0, SeqCst);
         DRIVING.store(true, SeqCst);
-        self.pilot.say(json!({"type": "user", "message": {"role": "user", "content": task}}));
+        self.pilot
+            .say(json!({"type": "user", "message": {"role": "user", "content": task}}));
     }
 
     fn stop(&mut self, how: Takeover) {
@@ -434,13 +454,19 @@ impl Session {
 
     /// Whether the round ended by itself rather than being stopped.
     fn finish(&mut self, result: Option<&Value>) -> bool {
-        let Some(started) = self.busy.take() else { return true };
+        let Some(started) = self.busy.take() else {
+            return true;
+        };
         let undisturbed = DRIVING.swap(false, SeqCst);
         if undisturbed {
             self.banner = None;
         }
         let mut line = format!("{:.1}s", started.elapsed().as_secs_f32());
-        let acting: f32 = self.pilot.read("acted").and_then(|a| a.parse().ok()).unwrap_or(0.0);
+        let acting: f32 = self
+            .pilot
+            .read("acted")
+            .and_then(|a| a.parse().ok())
+            .unwrap_or(0.0);
         if undisturbed && let Some(result) = result.filter(|r| r["is_error"] == true) {
             let why = result["result"].as_str().or(result["subtype"].as_str());
             println!("  ✗ {}", why.unwrap_or("Claude reported an error"));
@@ -450,8 +476,15 @@ impl Session {
         line += &format!(" · {:.1}s acting", acting / 1000.0);
         println!("  {line}");
         let log = home::dir().join("runs.tsv");
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
-            let when = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+        {
+            let when = std::time::SystemTime::UNIX_EPOCH
+                .elapsed()
+                .unwrap_or_default()
+                .as_secs();
             let _ = writeln!(
                 file,
                 "{when}\t{}\t{:.1}\t{turns}\t{tokens}\t{:.1}",
@@ -512,13 +545,21 @@ impl Session {
                     }
                     Some("assistant") => {
                         let usage = &message["message"]["usage"];
-                        let tokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
-                            .iter()
-                            .filter_map(|k| usage[k].as_u64())
-                            .sum();
+                        let tokens = [
+                            "input_tokens",
+                            "cache_creation_input_tokens",
+                            "cache_read_input_tokens",
+                        ]
+                        .iter()
+                        .filter_map(|k| usage[k].as_u64())
+                        .sum();
                         let id = message["message"]["id"].as_str().unwrap_or("").to_string();
                         self.spent.insert(id, tokens);
-                        for block in message["message"]["content"].as_array().into_iter().flatten() {
+                        for block in message["message"]["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                        {
                             match block["type"].as_str() {
                                 Some("text") => {
                                     self.answer = block["text"].as_str().unwrap_or("").to_string();
@@ -530,7 +571,11 @@ impl Session {
                         }
                     }
                     Some("user") => {
-                        for block in message["message"]["content"].as_array().into_iter().flatten() {
+                        for block in message["message"]["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                        {
                             if block["is_error"] == true {
                                 let said = block["content"][0]["text"].as_str();
                                 let said = said.or(block["content"].as_str()).unwrap_or("");
@@ -593,7 +638,9 @@ fn converse(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Stri
                 }
             }
             event => {
-                let Some(result) = session.follow(event, false)? else { continue };
+                let Some(result) = session.follow(event, false)? else {
+                    continue;
+                };
                 session.finish(Some(&result));
                 if let Some(task) = session.next.take() {
                     session.begin(&task);
@@ -620,7 +667,8 @@ fn run_loop(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Stri
     let task = session.options.task.clone();
     let (ledger, mut items) = match &session.options.each {
         Some(file) => {
-            let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let text =
+                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
             let lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
             let mut items: VecDeque<String> = VecDeque::new();
             for line in lines.filter(|l| !l.is_empty() && !l.starts_with('#')) {
@@ -643,30 +691,47 @@ fn run_loop(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Stri
             Past::Finished => false,
             Past::Never => true,
             Past::Uncertain => {
-                println!("  ? {item}: may have gone through before, so it is left for you to check");
+                println!(
+                    "  ? {item}: may have gone through before, so it is left for you to check"
+                );
                 tally.push(("uncertain", item.clone()));
                 false
             }
         });
     }
-    println!("Mach Nine · {} to do · ledger: {}", items.len(), ledger.path().display());
+    println!(
+        "Mach Nine · {} to do · ledger: {}",
+        items.len(),
+        ledger.path().display()
+    );
     let mut failures = 0;
     let mut first = true;
     while let Some(item) = items.pop_front() {
         if !std::mem::take(&mut first) {
-            session.fresh_desk(!items.is_empty()).map_err(|e| e.to_string())?;
+            session
+                .fresh_desk(!items.is_empty())
+                .map_err(|e| e.to_string())?;
         } else if !items.is_empty() {
             session.spare = Some(session.hire().map_err(|e| e.to_string())?);
         }
         println!("\n▸ {item}");
-        let mut words = if each { task.replace("{}", &item) } else { task.clone() };
+        let mut words = if each {
+            task.replace("{}", &item)
+        } else {
+            task.clone()
+        };
         if !each {
             let done = ledger.notes(60);
             if !done.is_empty() {
-                words += &format!("\n\nAlready finished in earlier rounds, do not repeat:\n{}", done.join("\n"));
+                words += &format!(
+                    "\n\nAlready finished in earlier rounds, do not repeat:\n{}",
+                    done.join("\n")
+                );
             }
         }
-        ledger.write("started", &item, "").map_err(|e| format!("cannot write the ledger: {e}"))?;
+        ledger
+            .write("started", &item, "")
+            .map_err(|e| format!("cannot write the ledger: {e}"))?;
         session.begin(&words);
         let result = loop {
             let event = events.recv().map_err(|e| e.to_string())?;
@@ -694,7 +759,9 @@ fn run_loop(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Stri
         };
         let note = format!("{proof} {}", session.answer);
         let note = crate::ui::clip(note.trim(), 300);
-        ledger.write(status, &item, &note).map_err(|e| format!("cannot write the ledger: {e}"))?;
+        ledger
+            .write(status, &item, &note)
+            .map_err(|e| format!("cannot write the ledger: {e}"))?;
         println!("  {status}: {note}");
         if status == "empty" {
             break;
@@ -713,7 +780,11 @@ fn run_loop(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Stri
     session.restore();
     println!();
     for status in ["done", "ask", "uncertain", "failed", "stopped"] {
-        let these: Vec<&str> = tally.iter().filter(|(s, _)| *s == status).map(|(_, i)| i.as_str()).collect();
+        let these: Vec<&str> = tally
+            .iter()
+            .filter(|(s, _)| *s == status)
+            .map(|(_, i)| i.as_str())
+            .collect();
         if !these.is_empty() {
             println!("{} {status}", these.len());
             if status != "done" {
@@ -727,7 +798,14 @@ fn run_loop(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Stri
 pub fn run(args: Vec<String>) {
     if args.first().is_some_and(|a| a == "remember") && args.len() > 1 {
         let kept = home::remember(&args[1..].join(" "));
-        println!("{}", if kept.is_ok() { "Kept." } else { "Could not keep that." });
+        println!(
+            "{}",
+            if kept.is_ok() {
+                "Kept."
+            } else {
+                "Could not keep that."
+            }
+        );
         return;
     }
     let options = match parse(args) {
@@ -738,7 +816,9 @@ pub fn run(args: Vec<String>) {
         }
     };
     if unsafe { IsUserAnAdmin() }.as_bool() {
-        println!("This terminal runs as administrator, so Claude would too. A normal one is safer.");
+        println!(
+            "This terminal runs as administrator, so Claude would too. A normal one is safer."
+        );
     }
     if !desktop::take_the_wheel() {
         eprintln!("Another Mach Nine is open, and there is only one mouse. Close it first.");
@@ -782,7 +862,11 @@ pub fn run(args: Vec<String>) {
             let _ = sender.send(Event::NoMoreInput);
         });
     }
-    let code = if looping { run_loop(&mut session, &events) } else { converse(&mut session, &events) };
+    let code = if looping {
+        run_loop(&mut session, &events)
+    } else {
+        converse(&mut session, &events)
+    };
     drop(session);
     std::process::exit(code.unwrap_or_else(|error| {
         eprintln!("{error}");

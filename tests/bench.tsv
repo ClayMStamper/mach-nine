@@ -14,3 +14,8 @@ v0.2e		true	10.8	10.7    10.7s · 4 turns · 10.9k tokens · 4.5s acting
 v0.2e		true	11.7	11.6    11.6s · 4 turns · 12.5k tokens · 4.6s acting
 v0.2e		true	11.6	11.5    11.5s · 4 turns · 12.5k tokens · 4.5s acting
 trace		true	12.9	12.8    12.8s · 4 turns · 13.9k tokens · 4.7s acting
+fast	--fast	true	26.7	26.7    26.6s · 9 turns · 47.3k tokens · 9.4s acting
+fast	--fast	true	29.0	28.9    28.9s · 7 turns · 33.5k tokens · 13.4s acting
+fast	--fast	false	16.7	16.6    16.6s · 4 turns · 17.4k tokens · 7.3s acting
+fast	--fast	true	20.2	20.1    20.1s · 6 turns · 25.0k tokens · 8.7s acting
+fast	--fast	true	22.9	22.9    22.9s · 7 turns · 32.1k tokens · 9.2s acting

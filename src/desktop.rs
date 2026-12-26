@@ -4,16 +4,20 @@ use std::sync::OnceLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
-use windows::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, KEY_READ, RegCloseKey, RegOpenKeyExW};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{
+    ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, AssocQueryStringW, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
@@ -54,7 +58,11 @@ pub fn front_window() -> RECT {
         right: r.right.min(whole.right),
         bottom: r.bottom.min(whole.bottom),
     };
-    if r.right - r.left > 40 && r.bottom - r.top > 40 { r } else { whole }
+    if r.right - r.left > 40 && r.bottom - r.top > 40 {
+        r
+    } else {
+        whole
+    }
 }
 
 /// Size of the image sent for a monitor.
@@ -236,21 +244,21 @@ fn in_its_own_app(target: &str) -> String {
     }
 }
 
+/// Asks Windows rather than the registry: apps from the Store keep their links
+/// where only some programs can see them.
 fn handles_links(scheme: &str) -> bool {
-    let mut key = HKEY::default();
+    let mut name = [0u16; 512];
+    let mut length = name.len() as u32;
     unsafe {
-        let found = RegOpenKeyExW(
-            HKEY_CLASSES_ROOT,
-            &HSTRING::from(format!(r"{scheme}\shell\open\command")),
-            None,
-            KEY_READ,
-            &mut key,
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            ASSOCSTR_PROGID,
+            &HSTRING::from(scheme),
+            PCWSTR::null(),
+            Some(PWSTR(name.as_mut_ptr())),
+            &mut length,
         )
-        .is_ok();
-        if found {
-            let _ = RegCloseKey(key);
-        }
-        found
+        .is_ok()
     }
 }
 
@@ -268,7 +276,11 @@ pub fn program(window: HWND) -> String {
         let _ = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path, &mut length);
         let _ = CloseHandle(process);
         let path = String::from_utf16_lossy(&buffer[..length as usize]).to_lowercase();
-        path.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe").to_string()
+        path.rsplit('\\')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(".exe")
+            .to_string()
     }
 }
 
@@ -512,4 +524,27 @@ pub fn press(combo: &str) -> Result<(), String> {
         .map(|&k| keyboard(k, 0, flags(k) | KEYEVENTF_KEYUP));
     send(&down.chain(up).collect::<Vec<_>>());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_claudes_own_links_move_to_its_app() {
+        let app = handles_links("claude");
+        println!("claude app installed: {app}");
+        let link = in_its_own_app("https://claude.ai/chat/1");
+        assert_eq!(link.starts_with("claude://claude.ai/chat/1"), app);
+        for other in [
+            "https://claude.ai.evil.com/x",
+            "https://example.com/https://claude.ai/",
+            "calc",
+        ] {
+            assert_eq!(in_its_own_app(other), other);
+        }
+        assert!(handles_links("https") && !handles_links("no-such-scheme"));
+        // A Store app, as Claude is: the registry alone would miss it.
+        assert!(handles_links("calculator"));
+    }
 }

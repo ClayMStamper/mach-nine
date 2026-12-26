@@ -59,15 +59,25 @@ pub struct Control {
 
 impl Control {
     pub fn center(&self) -> (i32, i32) {
-        ((self.rect.left + self.rect.right) / 2, (self.rect.top + self.rect.bottom) / 2)
+        (
+            (self.rect.left + self.rect.right) / 2,
+            (self.rect.top + self.rect.bottom) / 2,
+        )
     }
 
     pub fn is_field(&self) -> bool {
-        matches!(self.kind, "edit" | "combobox" | "checkbox" | "radio" | "slider")
+        matches!(
+            self.kind,
+            "edit" | "combobox" | "checkbox" | "radio" | "slider"
+        )
     }
 
     fn describe(&self, full: bool) -> String {
-        let mut line = format!("{} {:?}", self.kind, clip(&self.name, if full { 300 } else { 90 }));
+        let mut line = format!(
+            "{} {:?}",
+            self.kind,
+            clip(&self.name, if full { 300 } else { 90 })
+        );
         if self.password {
             line += " (password)";
         } else if !self.value.is_empty() && (full || !matches!(self.kind, "link" | "document")) {
@@ -125,9 +135,16 @@ fn mark(control: &Control) -> u64 {
 
 fn says_busy(control: &Control) -> bool {
     let name = squash(&control.name);
-    let word = ["loading", "please wait", "submitting", "processing", "uploading", "saving"]
-        .iter()
-        .any(|w| name.starts_with(w));
+    let word = [
+        "loading",
+        "please wait",
+        "submitting",
+        "processing",
+        "uploading",
+        "saving",
+    ]
+    .iter()
+    .any(|w| name.starts_with(w));
     // A finished progress bar may stay on the page.
     word && name.len() < 40 || control.kind == "progress" && !control.value.starts_with("100")
 }
@@ -201,7 +218,8 @@ impl Ui {
                 .iter()
                 .map(|t| {
                     let value = number(t.0);
-                    uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &value).map(Some)
+                    uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &value)
+                        .map(Some)
                 })
                 .collect::<Result<Vec<_>>>()?;
             let wanted = uia.CreateOrConditionFromNativeArray(&conditions)?;
@@ -283,7 +301,11 @@ impl Ui {
         let mut recent: Vec<(RECT, String)> = Vec::new();
         let mut text = String::new();
         self.controls.clear();
-        self.seen = found.iter().filter(|(_, c)| c.visible).map(|(_, c)| mark(c)).collect();
+        self.seen = found
+            .iter()
+            .filter(|(_, c)| c.visible)
+            .map(|(_, c)| mark(c))
+            .collect();
         for (key, control) in found {
             if control.kind == "document" {
                 if address.is_empty() && control.value.contains("://") {
@@ -340,15 +362,31 @@ impl Ui {
             lines.push(Line::Text(text));
         }
         self.address = address.clone();
-        Reading { window: window.0 as isize, lines, address }
+        Reading {
+            window: window.0 as isize,
+            lines,
+            address,
+        }
     }
 
     /// Whether the window says too little in words to be worked by them alone.
     /// The frame around it (close, minimize, an address bar) does not count.
     pub fn sparse(&self) -> bool {
-        let frame = ["minimize", "maximize", "restore", "close", "address and search bar", ""];
+        let frame = [
+            "minimize",
+            "maximize",
+            "restore",
+            "close",
+            "address and search bar",
+            "",
+        ];
         !self.seen.is_empty()
-            && self.controls.values().filter(|c| !frame.contains(&squash(&c.name).as_str())).count() < 3
+            && self
+                .controls
+                .values()
+                .filter(|c| !frame.contains(&squash(&c.name).as_str()))
+                .count()
+                < 3
     }
 
     /// Refreshes the controls without telling the model anything.
@@ -395,7 +433,11 @@ impl Ui {
             .collect();
         let whole = self.whole(&reading);
         let mut said = whole.clone();
-        if let Some(told) = self.told.as_ref().filter(|t| !full && t.window == reading.window) {
+        if let Some(told) = self
+            .told
+            .as_ref()
+            .filter(|t| !full && t.window == reading.window)
+        {
             let changes = changes(told, &reading, &controls);
             // A page that was replaced is clearer told afresh.
             if changes.len() < whole.len() * 2 / 3 {
@@ -411,7 +453,11 @@ impl Ui {
                 .collect();
             header += &format!("other windows: {}\n", others.join(" | "));
         }
-        self.told = Some(Told { window: reading.window, controls, texts });
+        self.told = Some(Told {
+            window: reading.window,
+            controls,
+            texts,
+        });
         header + &said
     }
 
@@ -470,7 +516,11 @@ impl Ui {
                 out += &line;
             }
         }
-        if out.is_empty() { format!("nothing here matches {query:?}\n") } else { out }
+        if out.is_empty() {
+            format!("nothing here matches {query:?}\n")
+        } else {
+            out
+        }
     }
 
     /// The next view will be told in full.
@@ -511,8 +561,11 @@ impl Ui {
             }
             // A page that lost most of what it had and gained nothing is not
             // finished, only empty. Give what comes next a while to arrive.
-            let now: HashSet<u64> =
-                all.iter().filter(|(_, c)| c.visible).map(|(_, c)| mark(c)).collect();
+            let now: HashSet<u64> = all
+                .iter()
+                .filter(|(_, c)| c.visible)
+                .map(|(_, c)| mark(c))
+                .collect();
             let emptied = now.len() * 2 < self.seen.len() && now.is_subset(&self.seen);
             busy |= emptied && start.elapsed() < Duration::from_secs(6);
             let now = hash.finish();
@@ -535,16 +588,24 @@ impl Ui {
             .get(&id)
             .cloned()
             .ok_or_else(|| format!("there is no [{id}]"))?;
-        let fresh = unsafe { known.handle.BuildUpdatedCache(&self.cache) }.ok().and_then(|e| read(&e));
+        let fresh = unsafe { known.handle.BuildUpdatedCache(&self.cache) }
+            .ok()
+            .and_then(|e| read(&e));
         if let Some(now) = fresh {
             if now.name != known.name || now.kind != known.kind {
-                return Err(format!("[{id}] was {:?} but is now {:?}", known.name, now.name));
+                return Err(format!(
+                    "[{id}] was {:?} but is now {:?}",
+                    known.name, now.name
+                ));
             }
             return Ok(now);
         }
         // The page redrew itself. Accept a replacement only if it is the only one.
         self.refresh();
-        let mut same = self.controls.values().filter(|c| c.kind == known.kind && c.name == known.name);
+        let mut same = self
+            .controls
+            .values()
+            .filter(|c| c.kind == known.kind && c.name == known.name);
         match (same.next(), same.next()) {
             (Some(only), None) => Ok(only.clone()),
             _ => Err(format!("[{id}] {:?} is gone", known.name)),
@@ -573,7 +634,11 @@ impl Ui {
             let (x, y) = control.center();
             // Browsers answer the first time from a rough sketch and look
             // properly in the background, so only a repeated answer counts.
-            proofs = if still && self.lands_on(&control, x, y) { proofs + 1 } else { 0 };
+            proofs = if still && self.lands_on(&control, x, y) {
+                proofs + 1
+            } else {
+                0
+            };
             if proofs == 3 {
                 return Ok((x, y));
             }
@@ -586,19 +651,32 @@ impl Ui {
                 if still {
                     break (x, y);
                 }
-                return Err(format!("[{id}] {:?} will not hold still or come into view", control.name));
+                return Err(format!(
+                    "[{id}] {:?} will not hold still or come into view",
+                    control.name
+                ));
             }
         };
-        let under = unsafe { self.uia.ElementFromPoint(POINT { x, y }).and_then(|e| e.CurrentName()) };
+        let under = unsafe {
+            self.uia
+                .ElementFromPoint(POINT { x, y })
+                .and_then(|e| e.CurrentName())
+        };
         let under = under.map(|n| text_of(&n)).unwrap_or_default();
-        Err(format!("[{id}] {:?} is covered by {:?}", control.name, clip(&under, 80)))
+        Err(format!(
+            "[{id}] {:?} is covered by {:?}",
+            control.name,
+            clip(&under, 80)
+        ))
     }
 
     /// The thing under the point must be the control, inside it, around it, or
     /// (as with a styled label over a hidden radio button) its close neighbour.
     fn lands_on(&self, control: &Control, x: i32, y: i32) -> bool {
         unsafe {
-            let Ok(walker) = self.uia.RawViewWalker() else { return false };
+            let Ok(walker) = self.uia.RawViewWalker() else {
+                return false;
+            };
             let up = |from: &IUIAutomationElement, levels: usize| {
                 let mut chain = vec![from.clone()];
                 while chain.len() <= levels {
@@ -612,7 +690,9 @@ impl Ui {
             let same = |a: &IUIAutomationElement, b: &IUIAutomationElement| {
                 self.uia.CompareElements(a, b).is_ok_and(|s| s.as_bool())
             };
-            let Ok(hit) = self.uia.ElementFromPoint(POINT { x, y }) else { return false };
+            let Ok(hit) = self.uia.ElementFromPoint(POINT { x, y }) else {
+                return false;
+            };
             let above = up(&hit, 8);
             if above.iter().any(|e| same(e, &control.handle)) {
                 return true;
@@ -621,7 +701,9 @@ impl Ui {
             // so does whatever is covering it.
             let snug = |e: &IUIAutomationElement| {
                 let r = e.CurrentBoundingRectangle().unwrap_or_default();
-                let page = e.CurrentControlType().is_ok_and(|t| t == UIA_DocumentControlTypeId);
+                let page = e
+                    .CurrentControlType()
+                    .is_ok_and(|t| t == UIA_DocumentControlTypeId);
                 !page && r.right - r.left <= 600 && r.bottom - r.top <= 90
             };
             let around = up(&control.handle, 2);
@@ -633,7 +715,12 @@ impl Ui {
     }
 
     pub fn focused(&self) -> Option<Control> {
-        unsafe { self.uia.GetFocusedElementBuildCache(&self.cache).ok().and_then(|e| read(&e)) }
+        unsafe {
+            self.uia
+                .GetFocusedElementBuildCache(&self.cache)
+                .ok()
+                .and_then(|e| read(&e))
+        }
     }
 
     pub fn at(&self, x: i32, y: i32) -> Option<Control> {
@@ -657,7 +744,11 @@ impl Ui {
 
     /// The pieces of a field made of several, such as a date.
     pub fn parts(&self, field: &Control) -> Vec<Control> {
-        let pieces = self.fetch(&field.handle).unwrap_or_default().into_iter().map(|(_, c)| c);
+        let pieces = self
+            .fetch(&field.handle)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, c)| c);
         pieces.filter(|c| c.kind == "edit").collect()
     }
 
@@ -759,12 +850,21 @@ fn changes(told: &Told, reading: &Reading, controls: &HashMap<u32, String>) -> S
             Line::Text(_) => {}
         }
     }
-    let mut gone: Vec<u32> = told.controls.keys().filter(|id| !controls.contains_key(id)).copied().collect();
+    let mut gone: Vec<u32> = told
+        .controls
+        .keys()
+        .filter(|id| !controls.contains_key(id))
+        .copied()
+        .collect();
     gone.sort_unstable();
     if !gone.is_empty() {
         out += &format!("gone: {}\n", ranges(&gone));
     }
-    if out.is_empty() { "nothing changed\n".into() } else { format!("changes since the last view:\n{out}") }
+    if out.is_empty() {
+        "nothing changed\n".into()
+    } else {
+        format!("changes since the last view:\n{out}")
+    }
 }
 
 fn ranges(ids: &[u32]) -> String {
@@ -775,7 +875,11 @@ fn ranges(ids: &[u32]) -> String {
         while i + 1 < ids.len() && ids[i + 1] == ids[i] + 1 {
             i += 1;
         }
-        out.push(if start == i { format!("{}", ids[i]) } else { format!("{}-{}", ids[start], ids[i]) });
+        out.push(if start == i {
+            format!("{}", ids[i])
+        } else {
+            format!("{}-{}", ids[start], ids[i])
+        });
         i += 1;
     }
     out.join(" ")
@@ -798,7 +902,10 @@ pub fn clip(text: &str, most: usize) -> String {
 
 /// Lower case with every run of space made one, for comparing what is read.
 pub fn squash(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 fn contains(outer: &RECT, inner: &RECT) -> bool {
@@ -830,24 +937,34 @@ fn property<T>(
 ) -> Option<T> {
     unsafe {
         let mut value = element.GetCachedPropertyValue(id).ok()?;
-        let out = read(value.Anonymous.Anonymous.vt, &value.Anonymous.Anonymous.Anonymous);
+        let out = read(
+            value.Anonymous.Anonymous.vt,
+            &value.Anonymous.Anonymous.Anonymous,
+        );
         let _ = VariantClear(&mut value);
         out
     }
 }
 
 fn string(element: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> String {
-    property(element, id, |vt, v| (vt == VT_BSTR).then(|| unsafe { text_of(&v.bstrVal) }))
-        .unwrap_or_default()
+    property(element, id, |vt, v| {
+        (vt == VT_BSTR).then(|| unsafe { text_of(&v.bstrVal) })
+    })
+    .unwrap_or_default()
 }
 
 fn integer(element: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> i32 {
-    property(element, id, |vt, v| (vt == VT_I4).then(|| unsafe { v.lVal })).unwrap_or_default()
+    property(element, id, |vt, v| {
+        (vt == VT_I4).then(|| unsafe { v.lVal })
+    })
+    .unwrap_or_default()
 }
 
 fn flag(element: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> bool {
-    property(element, id, |vt, v| (vt == VT_BOOL).then(|| unsafe { v.boolVal.0 != 0 }))
-        .unwrap_or_default()
+    property(element, id, |vt, v| {
+        (vt == VT_BOOL).then(|| unsafe { v.boolVal.0 != 0 })
+    })
+    .unwrap_or_default()
 }
 
 fn ints(element: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Vec<i32> {
@@ -881,7 +998,11 @@ fn read(element: &IUIAutomationElement) -> Option<Control> {
     Some(Control {
         kind,
         name: string(element, UIA_NamePropertyId),
-        value: if has_value && !password { string(element, UIA_ValueValuePropertyId) } else { String::new() },
+        value: if has_value && !password {
+            string(element, UIA_ValueValuePropertyId)
+        } else {
+            String::new()
+        },
         rect: unsafe { element.CachedBoundingRectangle().unwrap_or_default() },
         visible: !flag(element, UIA_IsOffscreenPropertyId),
         enabled: flag(element, UIA_IsEnabledPropertyId),
@@ -907,8 +1028,14 @@ mod tests {
 
     #[test]
     fn hosts_come_from_web_addresses_only() {
-        assert_eq!(host("https://jobs.ashbyhq.com/a?b"), Some("jobs.ashbyhq.com".into()));
-        assert_eq!(host("http://127.0.0.1:4000/x"), Some("127.0.0.1:4000".into()));
+        assert_eq!(
+            host("https://jobs.ashbyhq.com/a?b"),
+            Some("jobs.ashbyhq.com".into())
+        );
+        assert_eq!(
+            host("http://127.0.0.1:4000/x"),
+            Some("127.0.0.1:4000".into())
+        );
         // Everything before an @ is a disguise, not the host.
         assert_eq!(host("https://good.com@evil.com/"), Some("evil.com".into()));
         assert_eq!(host("file:///c:/x.html"), None);

@@ -13,8 +13,16 @@ pub fn time<T>(name: &str, work: impl FnOnce() -> T) -> T {
     };
     let start = Instant::now();
     let out = work();
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{name}\t{:.1}", start.elapsed().as_secs_f64() * 1000.0);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(
+            file,
+            "{name}\t{:.1}",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
     }
     out
 }

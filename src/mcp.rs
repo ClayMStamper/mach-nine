@@ -20,9 +20,27 @@ use crate::{busy, desktop, form, home, trace};
 
 /// Words on a button that make pressing it hard to take back.
 const RISKY: &[&str] = &[
-    "send", "delete", "remove", "erase", "pay", "buy", "purchase", "checkout", "submit",
-    "publish", "post", "transfer", "format", "uninstall", "place order", "empty recycle bin",
-    "sign out", "log out", "apply now", "send application", "finish application",
+    "send",
+    "delete",
+    "remove",
+    "erase",
+    "pay",
+    "buy",
+    "purchase",
+    "checkout",
+    "submit",
+    "publish",
+    "post",
+    "transfer",
+    "format",
+    "uninstall",
+    "place order",
+    "empty recycle bin",
+    "sign out",
+    "log out",
+    "apply now",
+    "send application",
+    "finish application",
 ];
 
 const TAKEN_OVER: &str = "the user took over. Stop now and say where you got to.";
@@ -117,7 +135,12 @@ impl Server {
 
     // ------------------------------------------------------------ asking
 
-    fn threshold(&mut self, action: &str, step: &Value, target: Option<&Control>) -> Option<Threshold> {
+    fn threshold(
+        &mut self,
+        action: &str,
+        step: &Value,
+        target: Option<&Control>,
+    ) -> Option<Threshold> {
         let flagged = step["confirm"].as_str().filter(|s| !s.is_empty());
         let text = step["text"].as_str().unwrap_or("");
         let press = |c: &Control| Threshold {
@@ -125,27 +148,37 @@ impl Server {
             habit: Some(("click", c.name.clone())),
         };
         let found = match action {
-            "click" | "double_click" => target.filter(|c| pressable(c) && risky(&c.name)).map(press),
+            "click" | "double_click" => {
+                target.filter(|c| pressable(c) && risky(&c.name)).map(press)
+            }
             "key" => {
                 let combo = text.to_lowercase();
                 if combo.contains("shift") && combo.contains("del") {
-                    Some(Threshold { what: "delete permanently (Shift+Delete)".into(), habit: None })
+                    Some(Threshold {
+                        what: "delete permanently (Shift+Delete)".into(),
+                        habit: None,
+                    })
                 } else if sends(&combo) {
                     self.behind_enter()
                 } else {
                     None
                 }
             }
-            "open" if runs_code(&text.to_lowercase()) => {
-                Some(Threshold { what: format!("open {text}"), habit: Some(("open", text.into())) })
-            }
+            "open" if runs_code(&text.to_lowercase()) => Some(Threshold {
+                what: format!("open {text}"),
+                habit: Some(("open", text.into())),
+            }),
             _ => None,
         };
         match (found, flagged) {
-            (Some(t), Some(why)) => Some(Threshold { what: format!("{} ({why})", t.what), ..t }),
-            (None, Some(why)) => {
-                Some(Threshold { what: why.into(), habit: target.map(|c| ("click", c.name.clone())) })
-            }
+            (Some(t), Some(why)) => Some(Threshold {
+                what: format!("{} ({why})", t.what),
+                ..t
+            }),
+            (None, Some(why)) => Some(Threshold {
+                what: why.into(),
+                habit: target.map(|c| ("click", c.name.clone())),
+            }),
             (found, None) => found,
         }
     }
@@ -157,7 +190,11 @@ impl Server {
             Some(focused)
         } else if focused.kind == "edit" || focused.kind == "group" {
             self.ui.refresh();
-            self.ui.controls.values().find(|c| c.enabled && pressable(c) && risky(&c.name)).cloned()
+            self.ui
+                .controls
+                .values()
+                .find(|c| c.enabled && pressable(c) && risky(&c.name))
+                .cloned()
         } else {
             None
         };
@@ -171,7 +208,9 @@ impl Server {
     fn consent(&mut self, asked: Threshold) -> Result<(), String> {
         self.ui.refresh();
         let place = self.ui.place();
-        let habit = asked.habit.map(|(act, name)| home::permission(&place, act, &name));
+        let habit = asked
+            .habit
+            .map(|(act, name)| home::permission(&place, act, &name));
         if habit.as_deref().is_some_and(home::is_allowed) {
             return Ok(());
         }
@@ -180,7 +219,9 @@ impl Server {
         let answer = overlay::ask(
             &format!("Allow Claude to {}?", asked.what),
             &format!("In {place}: {}", clip(&desktop::title(window), 100)),
-            habit.as_ref().map(|_| "It will not ask again for exactly this, here."),
+            habit
+                .as_ref()
+                .map(|_| "It will not ask again for exactly this, here."),
             self.ask_seconds,
         );
         desktop::activate(window);
@@ -199,7 +240,10 @@ impl Server {
                 }
                 Ok(())
             }
-            Answer::No => Err(format!("the user said no to: {}. Do not try it another way.", asked.what)),
+            Answer::No => Err(format!(
+                "the user said no to: {}. Do not try it another way.",
+                asked.what
+            )),
             Answer::Nobody => Err(format!(
                 "nobody was there to approve: {}. Leave it undone, do not try it another way.",
                 asked.what
@@ -225,7 +269,10 @@ impl Server {
             return Ok(());
         }
         let list: Vec<String> = holes.into_iter().map(|(_, line)| line).collect();
-        Err(format!("not pressed: still empty or invalid: {}", list.join(", ")))
+        Err(format!(
+            "not pressed: still empty or invalid: {}",
+            list.join(", ")
+        ))
     }
 
     // ------------------------------------------------------------ acting
@@ -257,7 +304,10 @@ impl Server {
                 if self.stopped() {
                     return Err(TAKEN_OVER.into());
                 }
-                desktop::click(action == "right_click", if action == "double_click" { 2 } else { 1 });
+                desktop::click(
+                    action == "right_click",
+                    if action == "double_click" { 2 } else { 1 },
+                );
             }
             "drag" => {
                 let (Some(x), Some(y)) = (step["to_x"].as_i64(), step["to_y"].as_i64()) else {
@@ -269,7 +319,11 @@ impl Server {
             "scroll" => {
                 let m = self.monitor;
                 let middle = ((m.left + m.right) / 2, (m.top + m.bottom) / 2);
-                let (x, y) = if control.is_some() { self.target(step)? } else { middle };
+                let (x, y) = if control.is_some() {
+                    self.target(step)?
+                } else {
+                    middle
+                };
                 desktop::move_to(x, y, self.glide);
                 desktop::scroll(step["amount"].as_i64().unwrap_or(-5).clamp(-100, 100) as i32);
             }
@@ -291,7 +345,8 @@ impl Server {
             }
             "remember" => {
                 self.note("confirm", "");
-                let answer = overlay::ask("Remember this from now on?", text, None, self.ask_seconds);
+                let answer =
+                    overlay::ask("Remember this from now on?", text, None, self.ask_seconds);
                 if let Some(dir) = &self.state {
                     let _ = std::fs::remove_file(dir.join("confirm"));
                 }
@@ -306,7 +361,9 @@ impl Server {
                     return Err("finish needs `status`: done, empty, failed or ask".into());
                 }
                 if status == "done" && (text.trim().len() < 4 || !self.ui.shows(text)) {
-                    return Err(format!("{text:?} is not on screen, so it does not prove this is done"));
+                    return Err(format!(
+                        "{text:?} is not on screen, so it does not prove this is done"
+                    ));
                 }
                 self.note("outcome", &format!("{status}\t{text}"));
                 return Ok(());
@@ -329,7 +386,9 @@ impl Server {
                 return Err(TAKEN_OVER.into());
             }
             let result = match key.trim_matches(['[', ']']).parse() {
-                Ok(id) => trace::time(&format!("fill [{id}]"), || form::fill(&mut self.ui, id, value)),
+                Ok(id) => trace::time(&format!("fill [{id}]"), || {
+                    form::fill(&mut self.ui, id, value)
+                }),
                 Err(_) => Err(format!("{key:?} is not a control number")),
             };
             if let Err(error) = result {
@@ -339,7 +398,12 @@ impl Server {
         if wrong.is_empty() {
             return Ok(());
         }
-        Err(format!("{} of {} fields took; {}", fields.len() - wrong.len(), fields.len(), wrong.join("; ")))
+        Err(format!(
+            "{} of {} fields took; {}",
+            fields.len() - wrong.len(),
+            fields.len(),
+            wrong.join("; ")
+        ))
     }
 
     fn type_text(&mut self, step: &Value, text: &str) -> Result<(), String> {
@@ -358,8 +422,15 @@ impl Server {
         if let Some(field) = before.filter(|c| c.kind == "edit") {
             let start = Instant::now();
             loop {
-                let Some(now) = crate::ui::value_now(&field) else { return Ok(()) };
-                let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+                let Some(now) = crate::ui::value_now(&field) else {
+                    return Ok(());
+                };
+                let bare = |s: &str| {
+                    s.chars()
+                        .filter(|c| c.is_alphanumeric())
+                        .collect::<String>()
+                        .to_lowercase()
+                };
                 if bare(&now).contains(&bare(text)) {
                     return Ok(());
                 }
@@ -410,24 +481,38 @@ impl Server {
         if text.is_empty() {
             return Ok(());
         }
-        let state = if gone { "is still on screen" } else { "did not appear" };
+        let state = if gone {
+            "is still on screen"
+        } else {
+            "did not appear"
+        };
         Err(format!("{text:?} {state} after {} s", most.as_secs()))
     }
 
     /// Runs steps in order and stops at the first that fails.
     fn act(&mut self, arguments: &Value) -> (Vec<Value>, bool) {
         let Some(steps) = arguments["steps"].as_array() else {
-            return (vec![json!({"type": "text", "text": "`steps` is missing"})], true);
+            return (
+                vec![json!({"type": "text", "text": "`steps` is missing"})],
+                true,
+            );
         };
         let window = unsafe { GetForegroundWindow() };
-        let before = if self.ui.sparse() { busy::look() } else { Vec::new() };
+        let before = if self.ui.sparse() {
+            busy::look()
+        } else {
+            Vec::new()
+        };
         let mut done = 0;
         let mut failure = None;
         self.turn = self.allowed();
         let mut program = desktop::program(window);
         for step in steps {
             let front = desktop::program(unsafe { GetForegroundWindow() });
-            let moving = matches!(step["do"].as_str(), Some("open" | "focus" | "wait" | "finish"));
+            let moving = matches!(
+                step["do"].as_str(),
+                Some("open" | "focus" | "wait" | "finish")
+            );
             let result = if self.stopped() {
                 Err(TAKEN_OVER.to_string())
             } else if front != program && !moving {
@@ -545,7 +630,10 @@ fn tools() -> Value {
 }
 
 fn setting(name: &str, otherwise: u64) -> u64 {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(otherwise)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(otherwise)
 }
 
 pub fn serve() {
@@ -566,9 +654,13 @@ pub fn serve() {
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
-        let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         // Notifications carry no id and want no answer.
-        let Some(id) = message.get("id") else { continue };
+        let Some(id) = message.get("id") else {
+            continue;
+        };
         let params = &message["params"];
         let answer = match message["method"].as_str() {
             Some("initialize") => Ok(json!({
@@ -611,7 +703,13 @@ mod tests {
 
     #[test]
     fn risky_names_match_whole_words_only() {
-        for name in ["Send", "Delete (Del)", "Place order", "Submit application", "Send message"] {
+        for name in [
+            "Send",
+            "Delete (Del)",
+            "Place order",
+            "Submit application",
+            "Send message",
+        ] {
             assert!(risky(name), "{name}");
         }
         for name in ["Sender details", "Postpone", "Seven", "Next", "Save draft"] {
@@ -621,10 +719,22 @@ mod tests {
 
     #[test]
     fn opening_code_needs_a_yes_but_apps_and_links_do_not() {
-        for target in ["cmd", "powershell.exe", r"c:\tools\thing.exe", "setup.msi", r"d:\a\run.ps1"] {
+        for target in [
+            "cmd",
+            "powershell.exe",
+            r"c:\tools\thing.exe",
+            "setup.msi",
+            r"d:\a\run.ps1",
+        ] {
             assert!(runs_code(target), "{target}");
         }
-        for target in ["calc", "notepad.exe", "https://example.com", "ms-settings:", r"c:\notes.txt"] {
+        for target in [
+            "calc",
+            "notepad.exe",
+            "https://example.com",
+            "ms-settings:",
+            r"c:\notes.txt",
+        ] {
             assert!(!runs_code(target), "{target}");
         }
     }

@@ -8,15 +8,20 @@ use std::time::SystemTime;
 use crate::ui::squash;
 
 pub fn dir() -> PathBuf {
-    let dir = std::env::var_os("MACH9_HOME").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".mach9")
-    });
+    let dir = std::env::var_os("MACH9_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".mach9")
+        });
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
 
 fn append(file: &Path, line: &str) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)?;
     writeln!(file, "{line}")?;
     file.sync_all()
 }
@@ -33,12 +38,21 @@ pub fn rules() -> String {
         .filter(|path| path.extension().is_some_and(|e| e == "md"))
         .collect();
     files.sort();
-    let text: Vec<String> = files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+    let text: Vec<String> = files
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .collect();
     text.join("\n").chars().take(20_000).collect()
 }
 
 pub fn remember(rule: &str) -> std::io::Result<()> {
-    append(&dir().join("rules.md"), &format!("- {}", rule.split_whitespace().collect::<Vec<_>>().join(" ")))
+    append(
+        &dir().join("rules.md"),
+        &format!(
+            "- {}",
+            rule.split_whitespace().collect::<Vec<_>>().join(" ")
+        ),
+    )
 }
 
 // ---------------------------------------------------------------- permissions
@@ -85,7 +99,12 @@ impl Ledger {
         let text = std::fs::read_to_string(&self.0).unwrap_or_default();
         let mut notes: Vec<String> = text
             .lines()
-            .filter_map(|line| line.split_once("\tdone\t")?.1.split_once('\t').map(|(_, n)| n.to_string()))
+            .filter_map(|line| {
+                line.split_once("\tdone\t")?
+                    .1
+                    .split_once('\t')
+                    .map(|(_, n)| n.to_string())
+            })
             .collect();
         notes.drain(..notes.len().saturating_sub(most));
         notes
@@ -106,7 +125,10 @@ impl Ledger {
     }
 
     pub fn write(&self, status: &str, item: &str, note: &str) -> std::io::Result<()> {
-        let when = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+        let when = SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_secs();
         let note = note.replace(['\t', '\n', '\r'], " ");
         append(&self.0, &format!("{when}\t{status}\t{item}\t{note}"))
     }

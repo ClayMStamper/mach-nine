@@ -19,7 +19,9 @@ const STEP: Duration = Duration::from_millis(45);
 const LAYERS: [(usize, usize, usize); 4] = [(4, 8, 5), (8, 16, 3), (16, 24, 3), (24, 32, 3)];
 
 fn weights() -> impl Iterator<Item = f32> {
-    include_bytes!("busy.bin").chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    include_bytes!("busy.bin")
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
 /// Above zero means busy.
@@ -64,7 +66,9 @@ fn score(mut x: Vec<f32>) -> f32 {
         }
         (x, w, h) = (out, nw, nh);
     }
-    let strongest = x.chunks(w * h).map(|c| c.iter().copied().fold(0.0, f32::max));
+    let strongest = x
+        .chunks(w * h)
+        .map(|c| c.iter().copied().fold(0.0, f32::max));
     let last = LAYERS[3].1;
     let mut total = 0.0;
     for (a, b) in strongest.zip(take(last)) {
@@ -100,9 +104,18 @@ pub fn look() -> Vec<f32> {
 /// `MACH9_RECORD=<folder>` keeps what it saw, for training on real windows.
 fn record(seen: &[f32], busy: f32) {
     if let Some(folder) = std::env::var_os("MACH9_RECORD") {
-        let when = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis();
-        let bytes: Vec<u8> = seen.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8).collect();
-        let _ = std::fs::write(std::path::Path::new(&folder).join(format!("{when}_{busy:.2}.raw")), bytes);
+        let when = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_millis();
+        let bytes: Vec<u8> = seen
+            .iter()
+            .map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8)
+            .collect();
+        let _ = std::fs::write(
+            std::path::Path::new(&folder).join(format!("{when}_{busy:.2}.raw")),
+            bytes,
+        );
     }
 }
 
