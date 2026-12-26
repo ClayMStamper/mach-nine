@@ -1,0 +1,374 @@
+//! Loops. Each round has an empty conversation, and the ledger, not the model,
+//! remembers what is finished.
+//!
+//! In a list of addresses, one round acts while the next is already open in a
+//! window of its own and being thought about. Its plan waits at the door: only
+//! one round at a time is let through to the mouse and keyboard.
+
+use std::collections::VecDeque;
+
+use super::*;
+use crate::home::{Ledger, Past};
+
+/// Rounds under way at once: the one acting and the one thinking.
+const ABREAST: usize = 2;
+
+/// A round whose page is open, or opening, but which may not act yet.
+struct Ahead {
+    pilot: Pilot,
+    item: String,
+    words: String,
+    window: Option<isize>,
+    /// It needs the front no longer: its window is up, or never will be.
+    settled: bool,
+    told: bool,
+    /// What its Claude has said so far, for when its time comes.
+    heard: VecDeque<Event>,
+}
+
+impl Ahead {
+    fn hear(&mut self, event: Event) {
+        match event {
+            Event::Placed(_, window) => {
+                self.window = Some(window);
+                self.settled = true;
+            }
+            Event::Opened(_, view) => {
+                self.settled = true;
+                self.told = true;
+                let task = with_page(&self.words, view);
+                self.pilot
+                    .say(json!({"type": "user", "message": {"role": "user", "content": task}}));
+            }
+            other => self.heard.push_back(other),
+        }
+    }
+}
+
+impl Event {
+    fn from(&self) -> Option<u32> {
+        match self {
+            Event::Claude(number, _)
+            | Event::ClaudeGone(number)
+            | Event::Placed(number, _)
+            | Event::Opened(number, _) => Some(*number),
+            _ => None,
+        }
+    }
+}
+
+/// Gives an event to the round ahead that it is about, or gives it back.
+fn route(event: Event, line: &mut VecDeque<Ahead>) -> Option<Event> {
+    let number = event.from();
+    match line.iter_mut().find(|a| Some(a.pilot.number) == number) {
+        Some(ahead) => {
+            ahead.hear(event);
+            None
+        }
+        None => Some(event),
+    }
+}
+
+enum Prepared {
+    Yes,
+    /// The user stepped in meanwhile.
+    Disturbed,
+    /// Its window never came. Nothing has been done in it.
+    Stuck,
+}
+
+struct Line {
+    waiting: VecDeque<Ahead>,
+    /// Processes that have started and been told nothing.
+    warm: VecDeque<Pilot>,
+    opened: usize,
+}
+
+impl Line {
+    /// Opens the page of an item and sees its window into place.
+    fn prepare(
+        &mut self,
+        session: &mut Session,
+        events: &Receiver<Event>,
+        item: String,
+        words: String,
+    ) -> Result<Prepared, String> {
+        let hire = |session: &mut Session| session.hire().map_err(|e| e.to_string());
+        let pilot = match self.warm.pop_front() {
+            Some(pilot) => pilot,
+            None => hire(session)?,
+        };
+        let write = |name: &str, text: &str| std::fs::write(pilot.state.join(name), text);
+        let turn = format!("round {}", pilot.number);
+        write("hold", "")
+            .and_then(|()| write("turn", &turn))
+            .map_err(|e| e.to_string())?;
+        pilot.open(&item, Some(self.opened), session.events.clone());
+        self.opened += 1;
+        self.waiting.push_back(Ahead {
+            pilot,
+            item,
+            words,
+            window: None,
+            settled: false,
+            told: false,
+            heard: VecDeque::new(),
+        });
+        let start = Instant::now();
+        while self.waiting.back().is_some_and(|a| !a.settled) {
+            if start.elapsed() > Duration::from_secs(20) {
+                self.waiting.pop_back();
+                return Ok(Prepared::Stuck);
+            }
+            let Ok(event) = events.recv_timeout(Duration::from_millis(100)) else {
+                continue;
+            };
+            if let Some(Event::TakeOver(_) | Event::Hotkey) = route(event, &mut self.waiting) {
+                return Ok(Prepared::Disturbed);
+            }
+        }
+        Ok(Prepared::Yes)
+    }
+
+    /// The next round becomes the one at the wheel. It is still held.
+    fn step_up(
+        &mut self,
+        session: &mut Session,
+    ) -> Option<(String, Option<isize>, VecDeque<Event>)> {
+        let next = self.waiting.pop_front()?;
+        let last = std::mem::replace(&mut session.pilot, next.pilot);
+        if last.fresh {
+            self.warm.push_back(last);
+        }
+        session.held = (!next.told).then_some(next.words);
+        session.turns += 1;
+        session.set_off();
+        Some((next.item, next.window, next.heard))
+    }
+}
+
+/// Windows a round opened, which nobody has done anything in.
+fn close(window: Option<isize>) {
+    if let Some(window) = window {
+        desktop::close(HWND(window as *mut _));
+    }
+}
+
+pub fn run(session: &mut Session, events: &Receiver<Event>) -> Result<i32, String> {
+    let task = session.options.task.clone();
+    let (ledger, mut items) = match &session.options.each {
+        Some(file) => {
+            let text =
+                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
+            let mut items: VecDeque<String> = VecDeque::new();
+            for line in lines.filter(|l| !l.is_empty() && !l.starts_with('#')) {
+                if !items.iter().any(|i| i == line) {
+                    items.push_back(line.to_string());
+                }
+            }
+            (Ledger::beside(file), items)
+        }
+        None => {
+            let rounds = session.options.repeat.unwrap_or(1);
+            let ledger = Ledger::of_task(&task);
+            (ledger, (1..=rounds).map(|n| format!("round {n}")).collect())
+        }
+    };
+    let each = session.options.each.is_some();
+    let mut tally: Vec<(&str, String)> = Vec::new();
+    if each {
+        items.retain(|item| match ledger.past(item) {
+            Past::Finished => false,
+            Past::Never => true,
+            Past::Uncertain => {
+                println!(
+                    "  ? {item}: may have gone through before, so it is left for you to check"
+                );
+                tally.push(("uncertain", item.clone()));
+                false
+            }
+        });
+    }
+    println!(
+        "Mach Nine · {} to do · ledger: {}",
+        items.len(),
+        ledger.path().display()
+    );
+    let own_window = |item: &String| page_of(item).and_then(desktop::page_window).is_some();
+    let abreast =
+        each && !session.options.one_by_one && items.len() > 1 && items.iter().all(own_window);
+    let mut line = Line {
+        waiting: VecDeque::new(),
+        warm: VecDeque::new(),
+        opened: 0,
+    };
+    if abreast {
+        // The first process is already warm: it goes to the head of the line.
+        let extra = session.hire().map_err(|e| e.to_string())?;
+        let first = std::mem::replace(&mut session.pilot, extra);
+        line.warm.push_back(first);
+        session.clear_the_desk();
+    }
+    let mut failures = 0;
+    let mut left_open = 0;
+    let mut first = true;
+    let mut disturbed = false;
+    // Put at the end of the list for a second try.
+    let mut again = std::collections::HashSet::new();
+    loop {
+        let (item, window, mut heard);
+        if abreast {
+            DRIVING.store(true, SeqCst);
+            while line.waiting.len() < ABREAST
+                && !disturbed
+                && let Some(item) = items.pop_front()
+            {
+                let words = task.replace("{}", &item);
+                match line.prepare(session, events, item.clone(), words)? {
+                    Prepared::Yes => {}
+                    Prepared::Disturbed => disturbed = true,
+                    Prepared::Stuck if again.insert(item.clone()) => items.push_back(item),
+                    Prepared::Stuck => {
+                        println!("  failed: {item}: its window never came up");
+                        let note = "its window never came up";
+                        ledger
+                            .write("failed", &item, note)
+                            .map_err(|e| format!("cannot write the ledger: {e}"))?;
+                        tally.push(("failed", item));
+                    }
+                }
+            }
+            if disturbed {
+                println!("\nStopped. Run the same command to carry on where this left off.");
+                break;
+            }
+            // Ready for the round after next, if there is one.
+            if line.warm.is_empty() && !items.is_empty() {
+                line.warm
+                    .push_back(session.hire().map_err(|e| e.to_string())?);
+            }
+            let Some(next) = line.step_up(session) else {
+                break;
+            };
+            (item, window, heard) = next;
+            println!("\n▸ {item}");
+            ledger
+                .write("started", &item, "")
+                .map_err(|e| format!("cannot write the ledger: {e}"))?;
+            // Only now may it touch anything.
+            let _ = std::fs::remove_file(session.pilot.state.join("hold"));
+        } else {
+            let Some(next) = items.pop_front() else {
+                break;
+            };
+            (item, window, heard) = (next, None, VecDeque::new());
+            if !std::mem::take(&mut first) {
+                session
+                    .fresh_desk(!items.is_empty())
+                    .map_err(|e| e.to_string())?;
+            } else if !items.is_empty() {
+                session.spare = Some(session.hire().map_err(|e| e.to_string())?);
+            }
+            println!("\n▸ {item}");
+            let mut words = if each {
+                task.replace("{}", &item)
+            } else {
+                task.clone()
+            };
+            if !each {
+                let done = ledger.notes(60);
+                if !done.is_empty() {
+                    words += &format!(
+                        "\n\nAlready finished in earlier rounds, do not repeat:\n{}",
+                        done.join("\n")
+                    );
+                }
+            }
+            ledger
+                .write("started", &item, "")
+                .map_err(|e| format!("cannot write the ledger: {e}"))?;
+            let page = each.then(|| page_of(&item)).flatten();
+            session.begin(&words, page);
+        }
+        let result = loop {
+            let event = match heard.pop_front() {
+                Some(event) => event,
+                None => events.recv().map_err(|e| e.to_string())?,
+            };
+            let Some(event) = route(event, &mut line.waiting) else {
+                continue;
+            };
+            match session.follow(event, true) {
+                Ok(Some(result)) => break result,
+                Ok(None) => {}
+                Err(error) => {
+                    println!("  ✗ {error}");
+                    break json!({"is_error": true});
+                }
+            }
+        };
+        let undisturbed = session.finish((!result.is_null()).then_some(&result));
+        let pressed = session.pilot.state.join("pressed").exists();
+        let outcome = session.pilot.read("outcome").unwrap_or_default();
+        let (status, proof) = outcome.split_once('\t').unwrap_or(("", ""));
+        // Anything short of proof, after pressing something final, is uncertain.
+        let status = match status {
+            "done" => "done",
+            "empty" => "empty",
+            _ if pressed => "uncertain",
+            _ if !undisturbed => "stopped",
+            "ask" => "ask",
+            _ => "failed",
+        };
+        let note = format!("{proof} {}", session.answer);
+        let note = crate::ui::clip(note.trim(), 300);
+        ledger
+            .write(status, &item, &note)
+            .map_err(|e| format!("cannot write the ledger: {e}"))?;
+        println!("  {status}: {note}");
+        // A window still open at the end is one that needs the user.
+        if status == "done" {
+            close(window);
+        } else {
+            left_open += window.is_some() as usize;
+        }
+        if status == "empty" {
+            break;
+        }
+        tally.push((status, item));
+        failures = if status == "failed" { failures + 1 } else { 0 };
+        if !undisturbed {
+            println!("\nStopped. Run the same command to carry on where this left off.");
+            break;
+        }
+        if failures == 3 {
+            println!("\nThree failures in a row, so something is wrong. Stopping.");
+            break;
+        }
+    }
+    DRIVING.store(false, SeqCst);
+    // Opened early and never begun: the next run opens them again.
+    for ahead in line.waiting.drain(..) {
+        close(ahead.window);
+    }
+    session.restore();
+    println!();
+    for status in ["done", "ask", "uncertain", "failed", "stopped"] {
+        let these: Vec<&str> = tally
+            .iter()
+            .filter(|(s, _)| *s == status)
+            .map(|(_, i)| i.as_str())
+            .collect();
+        if !these.is_empty() {
+            println!("{} {status}", these.len());
+            if status != "done" {
+                these.iter().for_each(|item| println!("  {item}"));
+            }
+        }
+    }
+    if left_open > 0 {
+        println!("The windows of what is not done are still open.");
+    }
+    Ok(i32::from(tally.iter().any(|(s, _)| *s != "done")))
+}

@@ -250,6 +250,8 @@ struct Told {
 }
 
 pub struct Ui {
+    /// A window to read although another is in front. None means the front.
+    pub eyes: Option<HWND>,
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
     wanted: IUIAutomationCondition,
@@ -284,7 +286,13 @@ pub struct Ui {
 impl Ui {
     pub fn new() -> Result<Self> {
         unsafe {
-            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            // Windows waits 20 s for a program that does not answer, such as one
+            // that is closing. Nothing worth reading takes that long.
+            let patient: IUIAutomation2 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+            let _ = patient.SetConnectionTimeout(1500);
+            let _ = patient.SetTransactionTimeout(5000);
+            let uia: IUIAutomation = windows::core::Interface::cast(&patient)?;
             let cache = uia.CreateCacheRequest()?;
             for property in PROPERTIES {
                 cache.AddProperty(*property)?;
@@ -326,6 +334,7 @@ impl Ui {
             let item = number(UIA_ListItemControlTypeId.0);
             let items = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &item)?;
             Ok(Ui {
+                eyes: None,
                 items,
                 uia,
                 cache,
@@ -345,6 +354,11 @@ impl Ui {
                 address: String::new(),
             })
         }
+    }
+
+    pub fn window(&self) -> HWND {
+        self.eyes
+            .unwrap_or_else(|| unsafe { GetForegroundWindow() })
     }
 
     // ------------------------------------------------------------ reading
@@ -378,7 +392,7 @@ impl Ui {
     }
 
     fn gather_now(&self, which: &IUIAutomationCondition) -> (HWND, Vec<(Vec<i32>, Control)>) {
-        let window = unsafe { GetForegroundWindow() };
+        let window = self.window();
         let mut all = Vec::new();
         let fetch = |root: HWND| {
             let element = unsafe { self.uia.ElementFromHandle(root) };
@@ -519,7 +533,7 @@ impl Ui {
     pub fn place(&self) -> String {
         match host(&self.address) {
             Some(host) => host,
-            None => desktop::program(unsafe { GetForegroundWindow() }),
+            None => desktop::program(self.window()),
         }
     }
 

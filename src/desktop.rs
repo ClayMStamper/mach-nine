@@ -5,7 +5,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
@@ -16,7 +16,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{
-    ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, AssocQueryStringW, ShellExecuteW,
+    ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID, AssocQueryStringW, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
@@ -252,6 +252,121 @@ pub fn open(target: &str) -> Result<(), String> {
         sleep(Duration::from_millis(30));
     }
     Ok(())
+}
+
+/// How to open a page in a window of its own, if this browser can.
+pub fn page_window(address: &str) -> Option<Vec<String>> {
+    const KNOWN: &[&str] = &["msedge", "chrome", "brave", "vivaldi", "firefox"];
+    if in_its_own_app(address) != address {
+        return None;
+    }
+    let mut command = crate::home::browser().or_else(|| {
+        let mut name = [0u16; 1024];
+        let mut length = name.len() as u32;
+        let found = unsafe {
+            AssocQueryStringW(
+                ASSOCF_IS_PROTOCOL,
+                ASSOCSTR_EXECUTABLE,
+                w!("https"),
+                PCWSTR::null(),
+                Some(PWSTR(name.as_mut_ptr())),
+                &mut length,
+            )
+        };
+        let end = name.iter().position(|c| *c == 0)?;
+        let program = String::from_utf16_lossy(&name[..end]);
+        found.is_ok().then(|| vec![program, "{}".into()])
+    })?;
+    let program = command[0].to_lowercase();
+    let program = program.rsplit(['\\', '/']).next()?.trim_end_matches(".exe");
+    if !KNOWN.contains(&program) {
+        return None;
+    }
+    if !command
+        .iter()
+        .any(|a| a == "--new-window" || a.starts_with("--app="))
+    {
+        command.insert(1, "--new-window".into());
+    }
+    let command = command.iter().map(|a| a.replace("{}", address));
+    Some(command.collect())
+}
+
+/// Opens a page in a window of its own and sets it in one of two places, a
+/// little apart, so that whichever is behind still shows an edge. A browser
+/// stops updating a window that is wholly covered.
+pub fn open_apart(address: &str, slot: usize) -> Result<HWND, String> {
+    let command = page_window(address).ok_or("this browser opens no windows of its own")?;
+    let before: Vec<isize> = windows().iter().map(|(w, _)| w.0 as isize).collect();
+    std::process::Command::new(&command[0])
+        .args(&command[1..])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null()) // ours carries the protocol
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("could not start {:?}: {e}", command[0]))?;
+    let start = Instant::now();
+    let window = loop {
+        // New, titled, and the browser's: not whatever else happens to appear.
+        let new = windows().into_iter().map(|(w, _)| w);
+        let mut new = new.filter(|w| !before.contains(&(w.0 as isize)));
+        let is_ours = |w: &HWND| command[0].to_lowercase().contains(&program(*w));
+        if let Some(window) = new.find(is_ours) {
+            break window;
+        }
+        if start.elapsed() > Duration::from_secs(8) {
+            return Err(format!("no window came up for {address:?}"));
+        }
+        sleep(Duration::from_millis(15));
+    };
+    let mut area = RECT::default();
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&raw mut area).cast()),
+            Default::default(),
+        );
+        if IsZoomed(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
+        }
+        const APART: i32 = 56;
+        let shift = (slot % 2) as i32 * APART;
+        let _ = SetWindowPos(
+            window,
+            None,
+            area.left + shift,
+            area.top + shift,
+            (area.right - area.left - APART).min(1600),
+            area.bottom - area.top - APART,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    Ok(window)
+}
+
+/// Brings a window to the front and makes sure that it is there.
+pub fn bring(window: HWND) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1500) {
+        if unsafe { GetForegroundWindow() } == window {
+            return true;
+        }
+        activate(window);
+        sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// Closes a window and sees it off: one that is on its way out answers nothing.
+pub fn close(window: HWND) {
+    let start = Instant::now();
+    unsafe {
+        let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+        while IsWindowVisible(window).as_bool() && start.elapsed() < Duration::from_millis(800) {
+            sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 /// Claude's own links belong in the Claude app when it is installed.

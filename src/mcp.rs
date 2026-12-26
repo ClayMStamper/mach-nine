@@ -72,6 +72,8 @@ struct Server {
     glide: Duration,
     ask_seconds: u32,
     ring: Option<overlay::Overlay>,
+    /// The window opened for this round, which is all it may put input into.
+    mine: Option<HWND>,
     /// The program the model last saw. Input meant for it goes nowhere else.
     facing: String,
     /// Thumbnail of the last picture the model was given.
@@ -79,6 +81,8 @@ struct Server {
     /// Rounds need proof and leave a path. A single task needs neither.
     looping: bool,
     acted: Duration,
+    /// Time spent at the door, which is not acting.
+    held: Duration,
     /// The way taken so far, by name, each step with the site it was on.
     /// None once a step had no lasting name.
     way: Option<Vec<(String, Went)>>,
@@ -150,7 +154,7 @@ impl Server {
     // ------------------------------------------------------------ seeing
 
     fn look(&mut self, image: bool, full: bool, find: Option<&str>) -> Vec<Value> {
-        self.facing = desktop::program(unsafe { GetForegroundWindow() });
+        self.facing = desktop::program(self.ui.window());
         self.monitor = desktop::monitor();
         let mut text = trace::time("view", || self.ui.view(full, find));
         let place = self.ui.place();
@@ -162,7 +166,8 @@ impl Server {
             self.guided.push(place);
         }
         // Custom-drawn programs say almost nothing, so fall back to pixels.
-        let image = image || (find.is_none() && self.ui.sparse());
+        // Not from behind another window, though: they would be its pixels.
+        let image = (image || (find.is_none() && self.ui.sparse())) && self.ui.eyes.is_none();
         let mut content = Vec::new();
         let glance = if image { desktop::glance() } else { Vec::new() };
         if image && !full && desktop::alike(&glance, &self.shown) {
@@ -741,22 +746,93 @@ impl Server {
         Err(format!("{text:?} {state} after {} s", most.as_secs()))
     }
 
+    /// Waits at the door until the front end says that the hands are free, then
+    /// brings this round's own window to the front.
+    fn take_the_wheel(&mut self) -> Result<(), String> {
+        if let Some(dir) = &self.state {
+            let start = Instant::now();
+            let (hold, turn) = (dir.join("hold"), dir.join("turn"));
+            while hold.exists() && turn.exists() {
+                sleep(ms(5));
+            }
+            self.held += start.elapsed();
+        }
+        self.turn = self.allowed();
+        if self.ui.eyes.is_none() || self.stopped() {
+            return Ok(());
+        }
+        self.ui.eyes = None;
+        match self.mine {
+            Some(mine) if !desktop::bring(mine) => {
+                Err("the window of this round is gone or will not come to the front".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Keeps the front until a new window has begun to say what is in it. One
+    /// that is covered before that may never do so, and now and then one draws
+    /// nothing at all until it has lost the front and got it back.
+    fn see_it_alive(&mut self, window: HWND) {
+        let start = Instant::now();
+        let mut woken = 0;
+        while start.elapsed() < ms(5000) && !self.stopped() {
+            self.ui.refresh();
+            if self.ui.address.contains("://") {
+                return;
+            }
+            if start.elapsed() > ms(1500 * (woken + 1)) {
+                woken += 1;
+                desktop::bring(window);
+                trace::time("wake new window", overlay::wake);
+            }
+            sleep(ms(20));
+        }
+    }
+
+    /// Whether the window in front is another round's, or one that was already
+    /// there. What a step of ours opens is ours too.
+    fn astray(&self, there: &[isize]) -> Option<String> {
+        let mine = self.mine?;
+        let front = unsafe { GetForegroundWindow() };
+        (front != mine && there.contains(&(front.0 as isize))).then(|| desktop::title(front))
+    }
+
     /// Opens the page the front end named, and leaves it what the model would
     /// have been told, so that the first turn can begin with it.
     fn running_start(&mut self) {
         let Some(dir) = self.state.clone() else {
             return;
         };
-        let Ok(address) = std::fs::read_to_string(dir.join("open")) else {
+        let Ok(wanted) = std::fs::read_to_string(dir.join("open")) else {
             return;
         };
         let _ = std::fs::remove_file(dir.join("open"));
         self.turn = self.allowed();
+        // An address, and a place on the desk if it is to have its own window.
+        let (address, slot) = match wanted.split_once('\n') {
+            Some((address, slot)) => (address.to_string(), slot.parse::<usize>().ok()),
+            None => (wanted, None),
+        };
         let start = Instant::now();
-        self.ui.refresh();
+        if slot.is_none() {
+            self.ui.refresh();
+        }
         let front = || unsafe { GetForegroundWindow() };
         let before = (front(), self.ui.address.clone());
-        let text = match desktop::open(&address) {
+        let opened = match slot {
+            Some(slot) => {
+                let window = trace::time("open apart", || desktop::open_apart(&address, slot));
+                window.map(|window| {
+                    self.mine = Some(window);
+                    self.ui.eyes = Some(window);
+                    trace::time("alive", || self.see_it_alive(window));
+                    self.note("placed", &(window.0 as isize).to_string());
+                })
+            }
+            None => desktop::open(&address),
+        };
+        let text = match opened {
             Ok(()) => {
                 // In a new tab of the same window, the old page is there for a
                 // moment yet, and may well be another job on the same site.
@@ -793,6 +869,13 @@ impl Server {
                 true,
             );
         };
+        if let Err(error) = self.take_the_wheel() {
+            return (vec![json!({"type": "text", "text": error})], true);
+        }
+        let there: Vec<isize> = desktop::windows()
+            .iter()
+            .map(|(w, _)| w.0 as isize)
+            .collect();
         let window = unsafe { GetForegroundWindow() };
         let before = if self.ui.sparse() {
             busy::look()
@@ -801,7 +884,6 @@ impl Server {
         };
         let mut done = 0;
         let mut failure = None;
-        self.turn = self.allowed();
         let mut program = desktop::program(window);
         if !self.facing.is_empty() {
             program = self.facing.clone();
@@ -815,12 +897,23 @@ impl Server {
             let steps_so_far = self.way.as_ref().map_or(0, Vec::len);
             let result = if self.stopped() {
                 Err(TAKEN_OVER.to_string())
+            } else if let (Some(title), false) = (self.astray(&there), moving) {
+                Err(format!(
+                    "{title:?} came to the front of this round's window"
+                ))
             } else if front != program && !moving {
                 // Never type into a window that pushed itself in front.
                 Err(format!("{front} came to the front instead of {program}"))
             } else {
                 trace::time(&format!("step {}", step["do"]), || self.step(step))
             };
+            // Going somewhere else on purpose makes that this round's window.
+            if self.mine.is_some()
+                && result.is_ok()
+                && matches!(step["do"].as_str(), Some("open" | "focus"))
+            {
+                self.mine = Some(unsafe { GetForegroundWindow() });
+            }
             if step["do"] != "wait" {
                 program = desktop::program(unsafe { GetForegroundWindow() });
             }
@@ -954,10 +1047,12 @@ pub fn serve() {
         glide: ms(setting("MACH9_MOUSE_MS", 0)),
         ask_seconds: setting("MACH9_ASK_SECONDS", 0) as u32,
         ring: None,
+        mine: None,
         facing: String::new(),
         shown: Vec::new(),
         looping: std::env::var_os("MACH9_LOOP").is_some(),
         acted: Duration::ZERO,
+        held: Duration::ZERO,
         way: Some(Vec::new()),
         guided: Vec::new(),
         before_press: None,
@@ -1001,13 +1096,16 @@ pub fn serve() {
                 let (content, failed) = match params["name"].as_str() {
                     Some("see") => {
                         let image = arguments["image"].as_bool().unwrap_or(false);
+                        if image {
+                            let _ = server.take_the_wheel();
+                        }
                         let find = arguments["find"].as_str().filter(|f| !squash(f).is_empty());
                         (server.look(image, true, find), false)
                     }
                     Some("act") => server.act(arguments),
                     _ => (vec![json!({"type": "text", "text": "unknown tool"})], true),
                 };
-                server.acted += start.elapsed();
+                server.acted += start.elapsed() - std::mem::take(&mut server.held);
                 server.note("acted", &server.acted.as_millis().to_string());
                 Ok(json!({"content": content, "isError": failed}))
             }

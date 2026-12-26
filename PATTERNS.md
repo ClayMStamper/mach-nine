@@ -281,3 +281,21 @@ What the measurements changed:
 Measured and left out: **acting while the model is still writing.** It would save
 half a second a page, and two parties would have to agree on which steps were
 already done. That is a bad trade next to "never press Submit twice".
+
+
+**v4, the plan.** Three conflicts that v3 left standing. Conjectures until measured.
+
+- **Think ahead** (completes 2). In a list, 3 s of every 8 are spent waiting for the
+  model, with the hands idle. The next page can be open and being thought about
+  while this one is filled in. But two pilots must never both have the wheel, a
+  window that is wholly covered stops telling what is in it, and a plan made early
+  must not act early. So: one window each, set apart so that each keeps an edge in
+  sight; read without touching; and hold the finished plan at the door until the
+  hands are free.
+- **Talk over it** (completes 13). A person starts explaining before they have
+  finished thinking, and corrects themselves. So: begin at the first pause, take
+  what is added as part of the same task, and do nothing final while they are still
+  talking. "Stop" is obeyed by the program, not put to the model.
+- **Show it once** (completes 2b). Some things are easier shown than said. So: watch
+  the user do it by hand, write down what was pressed and filled by name, and let
+  the model tell the example from the rule. Passwords are never written down.
