@@ -1,0 +1,18 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Practice canvas</title>
+<style>body{margin:0;overflow:hidden;background:#222}canvas{display:block}</style></head><body><canvas id="c" aria-hidden="true"></canvas>
+<script>
+// Draws everything itself, so only pixels tell what is going on.
+const f = new URLSearchParams(location.search), c = document.getElementById('c'), g = c.getContext('2d');
+c.width = innerWidth; c.height = innerHeight; let since = -1e9, busy = false, scene = 0;
+c.onclick = () => { busy = true; since = performance.now(); };
+(function draw(t) {
+  if (busy && t - since > (+f.get('ms') || 700)) { busy = false; scene++; fetch('/submit/drawn', {method: 'POST', body: JSON.stringify({scene})}); }
+  g.fillStyle = '#222'; g.fillRect(0, 0, c.width, c.height);
+  if (!busy) { g.fillStyle = ['#486', '#648', '#864'][scene % 3]; for (let i = 0; i < 12; i++) g.fillRect(60 + (i % 4) * 240, 160 + (i >> 2) * 200, 200, 150);
+    g.fillStyle = '#fff'; g.font = '40px system-ui'; g.fillText('Scene ' + scene, 60, 120); }
+  else if (!f.has('nospin')) { g.strokeStyle = '#fff'; g.lineWidth = 8; g.beginPath(); g.arc(c.width / 2, c.height / 2, 40, t / 150, t / 150 + 4); g.stroke(); }
+  if (f.has('ad')) for (let x = 0; x < c.width; x += 40) { g.fillStyle = `hsl(${(x + t / 4) % 360} 80% 55%)`; g.fillRect(x, 0, 40, 70); }
+  if (f.has('caret') && t % 1000 < 500) { g.fillStyle = '#fff'; g.fillRect(400, 90, 3, 36); }
+  requestAnimationFrame(draw);
+})(performance.now());
+</script></body></html>

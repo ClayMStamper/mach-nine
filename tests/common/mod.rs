@@ -72,6 +72,8 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<(String, Value)>>) {
             _ => ROLE,
         };
         include_str!("../ground/apply.html").replace("__ROLE__", role)
+    } else if path.starts_with("/canvas") {
+        include_str!("../ground/canvas.html").to_string()
     } else if path.starts_with("/chat") {
         include_str!("../ground/chat.html").to_string()
     } else {

@@ -5,7 +5,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, KEY_READ, RegCloseKey, RegOpenKeyExW};
@@ -35,6 +35,28 @@ pub fn monitor() -> RECT {
     }
 }
 
+/// The part of the window in front that is really on screen.
+pub fn front_window() -> RECT {
+    let whole = monitor();
+    let mut r = RECT::default();
+    unsafe {
+        // Without the invisible border that GetWindowRect includes.
+        let _ = DwmGetWindowAttribute(
+            GetForegroundWindow(),
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut r).cast(),
+            size_of::<RECT>() as u32,
+        );
+    }
+    let r = RECT {
+        left: r.left.max(whole.left),
+        top: r.top.max(whole.top),
+        right: r.right.min(whole.right),
+        bottom: r.bottom.min(whole.bottom),
+    };
+    if r.right - r.left > 40 && r.bottom - r.top > 40 { r } else { whole }
+}
+
 /// Size of the image sent for a monitor.
 pub fn view_size(rect: RECT) -> (i32, i32) {
     let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
@@ -46,7 +68,7 @@ pub fn view_size(rect: RECT) -> (i32, i32) {
 }
 
 /// Copies a screen rectangle, scaled to `w`×`h`, as top-down BGRA.
-fn grab(rect: RECT, w: i32, h: i32) -> Vec<u8> {
+pub fn grab(rect: RECT, w: i32, h: i32) -> Vec<u8> {
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     unsafe {
         let screen = GetDC(None);
@@ -109,27 +131,20 @@ pub fn screenshot(rect: RECT) -> Vec<u8> {
     jpeg
 }
 
-/// Watches the screen locally until it has been still for `quiet`, so nobody
-/// sleeps longer than needed. Gives up waiting after `most`.
-pub fn settle(quiet: Duration, most: Duration) {
-    let rect = monitor();
-    let start = Instant::now();
-    let mut last = grab(rect, 96, 54);
-    let mut still_since = Instant::now();
-    while start.elapsed() < most && still_since.elapsed() < quiet {
-        sleep(Duration::from_millis(16));
-        let next = grab(rect, 96, 54);
-        let changed = last
-            .chunks(4)
-            .zip(next.chunks(4))
-            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 12))
-            .count();
-        // A few pixels is a blinking caret, not an animation.
-        if changed > 5 {
-            still_since = Instant::now();
-        }
-        last = next;
-    }
+/// A thumbnail: enough to tell whether anything changed, and where.
+pub fn glance() -> Vec<u8> {
+    grab(monitor(), 96, 54)
+}
+
+/// Which cells of two thumbnails differ.
+fn differing<'a>(a: &'a [u8], b: &'a [u8]) -> impl Iterator<Item = bool> + 'a {
+    let far = |(a, b): (&[u8], &[u8])| a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > 12);
+    a.chunks(4).zip(b.chunks(4)).map(far)
+}
+
+/// A few cells are a blinking caret, not a change.
+pub fn alike(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && differing(a, b).filter(|d| *d).count() <= 5
 }
 
 // ---------------------------------------------------------------- windows

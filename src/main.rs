@@ -6,6 +6,7 @@
 #[cfg(not(windows))]
 compile_error!("Mach Nine only runs on Windows.");
 
+mod busy;
 mod desktop;
 mod form;
 mod front;

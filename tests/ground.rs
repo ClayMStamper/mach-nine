@@ -350,3 +350,32 @@ fn nothing_is_typed_into_a_window_that_jumps_in_front() {
     // Waiting is a pause, not a choice of window, so the key must not follow.
     assert!(r.failed && r.text.contains("came to the front"), "{}", r.text);
 }
+
+/// A window that is nothing but pixels. The next scene takes 700 ms to come,
+/// with and without a spinner, an advert and a caret in the way.
+#[test]
+#[ignore = "drives the desktop"]
+fn pixels_alone_can_be_waited_for() {
+    let mut early = Vec::new();
+    for (query, most) in [("nospin", 1700), ("", 1700), ("ad&nospin", 1900), ("ad", 1900), ("caret", 1700), ("ad&caret&ms=1500", 2700)] {
+        let site = Site::start();
+        let mut tools = Tools::start("");
+        let _browser = Browser::open(&site.url(&format!("/canvas?{query}")));
+        while tools.act(json!([{"do": "focus", "text": "Practice canvas"}])).failed {}
+        std::thread::sleep(Duration::from_millis(800));
+        let (mut slowest, mut hasty) = (Duration::ZERO, 0);
+        for i in 1..=6 {
+            let r = tools.act(json!([{"do": "click", "x": 600, "y": 500}]));
+            slowest = slowest.max(r.took);
+            hasty += (site.received().len() < i) as u32;
+            std::thread::sleep(Duration::from_millis(1600));
+        }
+        println!("CANVAS {query:20} slowest {slowest:?}  too early {hasty}/6");
+        if hasty > 0 || slowest > Duration::from_millis(most) {
+            early.push(query);
+        }
+        let same = tools.act(json!([{"do": "wait", "ms": 50}]));
+        println!("   unchanged screen: {} pictures sent", same.images);
+    }
+    assert!(early.is_empty(), "{early:?}");
+}

@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::overlay::{self, Answer};
 use crate::ui::{Control, Ui, clip, squash};
-use crate::{desktop, form, home, trace};
+use crate::{busy, desktop, form, home, trace};
 
 /// Words on a button that make pressing it hard to take back.
 const RISKY: &[&str] = &[
@@ -52,6 +52,8 @@ struct Server {
     glide: Duration,
     ask_seconds: u32,
     ring: Option<overlay::Overlay>,
+    /// Thumbnail of the last picture the model was given.
+    shown: Vec<u8>,
     acted: Duration,
 }
 
@@ -77,9 +79,13 @@ impl Server {
         self.monitor = desktop::monitor();
         let mut text = trace::time("view", || self.ui.view(full, find));
         // Custom-drawn programs say almost nothing, so fall back to pixels.
-        let image = image || (find.is_none() && self.ui.controls.len() < 4);
+        let image = image || (find.is_none() && self.ui.sparse());
         let mut content = Vec::new();
-        if image {
+        let glance = if image { desktop::glance() } else { Vec::new() };
+        if image && !full && desktop::alike(&glance, &self.shown) {
+            text += "the picture has not changed\n";
+        } else if image {
+            self.shown = glance;
             let (width, height) = desktop::view_size(self.monitor);
             text += &format!("picture: {width}x{height}, x and y refer to it\n");
             content.push(json!({"type": "image", "mimeType": "image/jpeg",
@@ -414,6 +420,7 @@ impl Server {
             return (vec![json!({"type": "text", "text": "`steps` is missing"})], true);
         };
         let window = unsafe { GetForegroundWindow() };
+        let before = if self.ui.sparse() { busy::look() } else { Vec::new() };
         let mut done = 0;
         let mut failure = None;
         self.turn = self.allowed();
@@ -447,8 +454,8 @@ impl Server {
         if !only_finish {
             trace::time("ready", || {
                 self.ui.ready(ms(8000), || !self.stopped());
-                if self.ui.controls.len() < 4 {
-                    desktop::settle(ms(110), ms(1200));
+                if !before.is_empty() && self.ui.sparse() {
+                    trace::time("busy", || busy::wait_until_done(&before, ms(10_000)));
                 }
             });
             let moved = window != unsafe { GetForegroundWindow() } || HWND::default() == window;
@@ -553,6 +560,7 @@ pub fn serve() {
         glide: ms(setting("MACH9_MOUSE_MS", 0)),
         ask_seconds: setting("MACH9_ASK_SECONDS", 0) as u32,
         ring: None,
+        shown: Vec::new(),
         acted: Duration::ZERO,
     };
     let mut out = std::io::stdout().lock();

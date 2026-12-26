@@ -343,6 +343,14 @@ impl Ui {
         Reading { window: window.0 as isize, lines, address }
     }
 
+    /// Whether the window says too little in words to be worked by them alone.
+    /// The frame around it (close, minimize, an address bar) does not count.
+    pub fn sparse(&self) -> bool {
+        let frame = ["minimize", "maximize", "restore", "close", "address and search bar", ""];
+        !self.seen.is_empty()
+            && self.controls.values().filter(|c| !frame.contains(&squash(&c.name).as_str())).count() < 3
+    }
+
     /// Refreshes the controls without telling the model anything.
     pub fn refresh(&mut self) {
         self.read_window(false);
