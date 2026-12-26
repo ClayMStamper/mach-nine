@@ -44,6 +44,15 @@ impl Site {
     }
 }
 
+/// The job a page is about, by the first digit after its folder.
+fn role(path: &str) -> &'static str {
+    match path.split('/').nth(2).and_then(|id| id.chars().next()) {
+        Some('8') => "Tools Programmer",
+        Some('9') => "Engine Programmer",
+        _ => ROLE,
+    }
+}
+
 fn answer(mut stream: TcpStream, log: &Mutex<Vec<(String, Value)>>) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut first = String::new();
@@ -66,12 +75,21 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<(String, Value)>>) {
         log.lock().unwrap().push((id.to_string(), value));
         "ok".to_string()
     } else if path.starts_with("/apply/") {
-        let role = match path.as_bytes().get(7) {
-            Some(b'8') => "Tools Programmer",
-            Some(b'9') => "Engine Programmer",
-            _ => ROLE,
+        include_str!("../ground/apply.html").replace("__ROLE__", role(&path))
+    } else if path.starts_with("/careers/") {
+        // Hosted forms sit in a frame inside the company's own page.
+        let (page, query) = path.split_once('?').unwrap_or((&path, ""));
+        let query = if query.is_empty() {
+            String::new()
+        } else {
+            format!("?{query}")
         };
-        include_str!("../ground/apply.html").replace("__ROLE__", role)
+        include_str!("../ground/careers.html")
+            .replace("__ROLE__", role(&path))
+            .replace("__ID__", page.rsplit('/').next().unwrap_or(""))
+            .replace("__QUERY__", &query)
+    } else if path.starts_with("/modern/") {
+        include_str!("../ground/modern.html").to_string()
     } else if path.starts_with("/canvas") {
         include_str!("../ground/canvas.html").to_string()
     } else if path.starts_with("/chat") {
@@ -113,6 +131,17 @@ impl Browser {
             .spawn()
             .expect("Edge is installed");
         Browser { child, profile }
+    }
+}
+
+impl Browser {
+    /// What `browser.txt` has to say for pages to open beside this window, in
+    /// the same throwaway profile.
+    pub fn settings(&self) -> String {
+        format!(
+            "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\n--app={{}}\n--user-data-dir={}\n--no-first-run\n--window-size=1100,900\n",
+            self.profile.display()
+        )
     }
 }
 
@@ -165,6 +194,7 @@ impl Tools {
             .env("MACH9_DIR", &home)
             .env("MACH9_HOME", &home)
             .env("MACH9_ASK_SECONDS", "2")
+            .env("MACH9_LOOP", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

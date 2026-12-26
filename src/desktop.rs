@@ -219,6 +219,21 @@ pub fn open(target: &str) -> Result<(), String> {
     // If the Claude app is in front already, its window need not change at all.
     let there = target.starts_with("claude:") && program(before.0).eq_ignore_ascii_case("claude");
     let most = Duration::from_millis(if there { 700 } else { 4000 });
+    let web = target.starts_with("http://") || target.starts_with("https://");
+    if let (true, Some(browser)) = (web, crate::home::browser()) {
+        let started = std::process::Command::new(&browser[0])
+            .args(browser[1..].iter().map(|a| a.replace("{}", &target)))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null()) // ours carries the protocol
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        started.map_err(|e| format!("could not start {:?}: {e}", browser[0]))?;
+        let start = Instant::now();
+        while look() == before && start.elapsed() < Duration::from_secs(8) {
+            sleep(Duration::from_millis(30));
+        }
+        return Ok(());
+    }
     let result = unsafe {
         ShellExecuteW(
             None,

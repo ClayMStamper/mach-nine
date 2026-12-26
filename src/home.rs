@@ -17,6 +17,14 @@ pub fn dir() -> PathBuf {
     dir
 }
 
+/// A word nobody else can know: the standard library seeds its hash tables
+/// from the system's random numbers.
+pub fn unguessable() -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let word = || RandomState::new().build_hasher().finish();
+    format!("screen-{:016x}", word())
+}
+
 fn append(file: &Path, line: &str) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .create(true)
@@ -72,6 +80,43 @@ pub fn allow(permission: &str) {
     let _ = append(&dir().join("allowed.txt"), permission);
 }
 
+// ---------------------------------------------------------------- paths
+
+/// Where the way through one site is kept. Names of steps only: never answers.
+fn path_file(place: &str) -> PathBuf {
+    let safe = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
+    let name: String = place
+        .chars()
+        .map(|c| if safe(c) { c } else { '_' })
+        .collect();
+    let dir = dir().join("paths");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(format!("{name}.txt"))
+}
+
+pub fn path(place: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path_file(place)).ok()?;
+    let text = text.trim().to_string();
+    (!text.is_empty() && text.len() < 8000).then_some(text)
+}
+
+pub fn keep_path(place: &str, steps: &str) {
+    let _ = std::fs::write(path_file(place), steps);
+}
+
+/// `browser.txt`: a program and its arguments, one per line, to open pages with
+/// instead of the usual browser. `{}` stands for the address.
+pub fn browser() -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(dir().join("browser.txt")).ok()?;
+    let lines: Vec<String> = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    (!lines.is_empty()).then_some(lines)
+}
+
 // ---------------------------------------------------------------- ledger
 
 /// Outcomes of a loop, one line each, written before moving on.
@@ -88,6 +133,15 @@ pub enum Past {
 impl Ledger {
     pub fn beside(list: &Path) -> Self {
         Ledger(list.with_extension("ledger.tsv"))
+    }
+
+    /// For a repeated task. Each task has its own, or one would be told that
+    /// another's work is already finished.
+    pub fn of_task(task: &str) -> Self {
+        // FNV-1a: the same in every version of this program.
+        let mix = |h: u64, b: u8| (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        let hash = squash(task).bytes().fold(0xcbf2_9ce4_8422_2325, mix);
+        Ledger(dir().join(format!("repeat-{hash:016x}.ledger.tsv")))
     }
 
     pub fn path(&self) -> &Path {
@@ -145,6 +199,16 @@ mod tests {
         assert_ne!(key, permission("evil.com", "click", "Submit application"));
         // A name cannot forge the separator.
         assert_eq!(permission("a", "click", "b | c"), "a | click | b / c");
+    }
+
+    #[test]
+    fn each_repeated_task_has_its_own_ledger() {
+        let of = |task| Ledger::of_task(task).path().to_path_buf();
+        assert_eq!(of("Do the next job"), of("do the  next job"));
+        assert_ne!(of("Do the next job"), of("Do the next sum"));
+        // Names from a web address cannot climb out of the folder.
+        let file = path_file("..\\..\\x:80/evil");
+        assert_eq!(file.file_name().unwrap(), ".._.._x_80_evil.txt");
     }
 
     #[test]

@@ -3,8 +3,10 @@
 //! The model says what should be true; this makes it so, checks it, and
 //! speaks up only when it cannot. See PATTERNS.md.
 
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::mpsc::RecvTimeoutError;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -15,7 +17,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::overlay::{self, Answer};
-use crate::ui::{Control, Ui, clip, squash};
+use crate::ui::{Control, Named, Ui, clip, squash};
 use crate::{busy, desktop, form, home, trace};
 
 /// Words on a button that make pressing it hard to take back.
@@ -74,7 +76,59 @@ struct Server {
     facing: String,
     /// Thumbnail of the last picture the model was given.
     shown: Vec<u8>,
+    /// Rounds need proof and leave a path. A single task needs neither.
+    looping: bool,
     acted: Duration,
+    /// The way taken so far, by name, each step with the site it was on.
+    /// None once a step had no lasting name.
+    way: Option<Vec<(String, Went)>>,
+    /// Sites whose path the model has been given.
+    guided: Vec<String>,
+    /// What was on the page just before the last final press.
+    before_press: Option<String>,
+}
+
+/// One step of a way worth taking again.
+#[derive(Clone, PartialEq, Debug)]
+enum Went {
+    Fill(String),
+    Click(String),
+    Key(String),
+    Wait,
+    Proof(String),
+}
+
+/// What an earlier path knew a drop-down to offer.
+fn known_options(path: &str, name: &str) -> Option<Vec<String>> {
+    let (_, after) = path.split_once(&format!("{name:?} one of ["))?;
+    let (options, _) = after.split_once(']')?;
+    Some(options.split(" | ").map(String::from).collect())
+}
+
+/// `fill "Email", "Phone"; click "Next"; wait`, in the order it was done.
+fn tell_way(way: &[Went], lists: &HashMap<String, Vec<String>>) -> String {
+    let field = |name: &String| match lists.get(name) {
+        Some(options) => format!("{name:?} one of [{}]", options.join(" | ")),
+        None => format!("{name:?}"),
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut filling = false;
+    for step in way {
+        match step {
+            Went::Fill(name) if filling => {
+                let last = out.last_mut().expect("a fill came before");
+                *last += &format!(", {}", field(name));
+            }
+            Went::Fill(name) => out.push(format!("fill {}", field(name))),
+            Went::Click(name) => out.push(format!("click {name:?}")),
+            Went::Key(combo) => out.push(format!("key {combo}")),
+            Went::Wait if out.last().is_none_or(|l| l == "wait") => {}
+            Went::Wait => out.push("wait".into()),
+            Went::Proof(text) => out.push(format!("finish done, proof {text:?}")),
+        }
+        filling = matches!(step, Went::Fill(_));
+    }
+    out.join("; ")
 }
 
 impl Server {
@@ -99,6 +153,14 @@ impl Server {
         self.facing = desktop::program(unsafe { GetForegroundWindow() });
         self.monitor = desktop::monitor();
         let mut text = trace::time("view", || self.ui.view(full, find));
+        let place = self.ui.place();
+        if !self.ui.address.is_empty()
+            && !self.guided.contains(&place)
+            && let Some(path) = home::path(&place)
+        {
+            text += &format!("path that worked on this site last time: {path}\n");
+            self.guided.push(place);
+        }
         // Custom-drawn programs say almost nothing, so fall back to pixels.
         let image = image || (find.is_none() && self.ui.sparse());
         let mut content = Vec::new();
@@ -125,10 +187,38 @@ impl Server {
         )
     }
 
+    /// The control a step means: by number, or by its exact name.
+    fn element(&mut self, step: &Value) -> Result<Option<u32>, String> {
+        if let Some(id) = step["el"].as_u64() {
+            return Ok(Some(id as u32));
+        }
+        let Some(name) = step["el"].as_str() else {
+            return Ok(None);
+        };
+        if let Ok(id) = name.trim_matches(['[', ']']).parse() {
+            return Ok(Some(id));
+        }
+        // By name, a step can be meant for a page that is still arriving.
+        let start = Instant::now();
+        loop {
+            self.ui.refresh();
+            match self.ui.named(name) {
+                Named::Control(id) => return Ok(Some(id)),
+                Named::Several | Named::Question(_) => {
+                    return Err(format!("{name:?} fits several things: use a number"));
+                }
+                Named::Nothing if start.elapsed() > ms(1500) || self.stopped() => {
+                    return Err(format!("nothing here is called {name:?}"));
+                }
+                Named::Nothing => sleep(ms(50)),
+            }
+        }
+    }
+
     /// Where a step points: a control that has just been proved, or a spot.
     fn target(&mut self, step: &Value) -> Result<(i32, i32), String> {
-        if let Some(id) = step["el"].as_u64() {
-            return self.ui.aim(id as u32);
+        if let Some(id) = self.element(step)? {
+            return self.ui.aim(id);
         }
         match (step["x"].as_i64(), step["y"].as_i64()) {
             (Some(x), Some(y)) => Ok(self.to_screen(x, y)),
@@ -278,13 +368,70 @@ impl Server {
         ))
     }
 
+    /// Nothing is sent with a question in it that the model does not know of.
+    fn no_surprises(&mut self) -> Result<(), String> {
+        let new = self.ui.surprises();
+        if new.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "not pressed: this page also has questions you have not seen: {}. Settle them, then press again",
+            new.join("; ")
+        ))
+    }
+
+    fn went(&mut self, step: Went) {
+        let place = self.ui.place();
+        if let Some(way) = &mut self.way {
+            way.push((place, step));
+        }
+    }
+
+    /// Notes a step under a name that will still mean the same next time.
+    fn went_by(&mut self, id: Option<u32>, step: fn(String) -> Went) {
+        match id.and_then(|id| self.ui.lasting_name(id)) {
+            Some(name) => self.went(step(name)),
+            None => self.way = None,
+        }
+    }
+
+    /// Keeps the way through each site for the next item of a loop.
+    fn keep_way(&mut self, proof: &str) {
+        let Some(mut way) = self.way.clone() else {
+            return;
+        };
+        let Some((last, _)) = way.last().cloned() else {
+            return;
+        };
+        way.push((last, Went::Proof(proof.into())));
+        let mut places: Vec<String> = way.iter().map(|(place, _)| place.clone()).collect();
+        places.dedup();
+        for place in places.into_iter().filter(|p| p.contains('.')) {
+            let steps = way.iter().filter(|(p, _)| *p == place);
+            let steps: Vec<Went> = steps.map(|(_, step)| step.clone()).collect();
+            let before = home::path(&place).unwrap_or_default();
+            for step in &steps {
+                if let Went::Fill(name) = step
+                    && !self.ui.lists.contains_key(name)
+                    && let Some(options) = known_options(&before, name)
+                {
+                    self.ui.lists.insert(name.clone(), options);
+                }
+            }
+            if steps.iter().any(|s| matches!(s, Went::Fill(_))) {
+                home::keep_path(&place, &tell_way(&steps, &self.ui.lists));
+            }
+        }
+    }
+
     // ------------------------------------------------------------ acting
 
     fn step(&mut self, step: &Value) -> Result<(), String> {
         let action = step["do"].as_str().ok_or("missing `do`")?;
         let text = step["text"].as_str().unwrap_or("");
-        let control = match step["el"].as_u64() {
-            Some(id) => Some(self.ui.find_again(id as u32)?),
+        let id = self.element(step)?;
+        let control = match id {
+            Some(id) => Some(self.ui.find_again(id)?),
             None => match (step["x"].as_i64(), step["y"].as_i64()) {
                 (Some(x), Some(y)) => {
                     let (x, y) = self.to_screen(x, y);
@@ -296,9 +443,26 @@ impl Server {
         if let Some(asked) = self.threshold(action, step, control.as_ref()) {
             if matches!(action, "click" | "key") {
                 self.complete()?;
+                self.no_surprises()?;
             }
             self.consent(asked)?;
+            if self.looping {
+                self.before_press = Some(self.ui.all_words());
+            }
             self.note("pressed", "");
+        }
+        // Noted before it happens: afterwards the page may be another one.
+        match action {
+            "click" => {
+                // An answer to a question in plain text is kept as that question.
+                let name = id.and_then(|id| self.ui.lasting_name(id));
+                let own = control.as_ref().map(|c| squash(&c.name));
+                let answer = name.is_some() && name.as_deref().map(squash) != own;
+                self.went_by(id, if answer { Went::Fill } else { Went::Click });
+            }
+            "key" => self.went(Went::Key(text.into())),
+            "double_click" | "right_click" | "drag" | "type" => self.way = None,
+            _ => {}
         }
         match action {
             "click" | "double_click" | "right_click" => {
@@ -311,6 +475,9 @@ impl Server {
                     action == "right_click",
                     if action == "double_click" { 2 } else { 1 },
                 );
+                if let Some(id) = id {
+                    self.ui.has_answered(id);
+                }
             }
             "drag" => {
                 let (Some(x), Some(y)) = (step["to_x"].as_i64(), step["to_y"].as_i64()) else {
@@ -340,7 +507,10 @@ impl Server {
                 desktop::open(text)?;
             }
             "focus" => desktop::focus(text)?,
-            "wait" => return self.wait(step, text),
+            "wait" => {
+                self.went(Went::Wait);
+                return self.wait(step, text);
+            }
             "point" => {
                 let (x, y) = self.target(step)?;
                 self.ring = Some(overlay::ring(x, y, text, Duration::from_secs(8)));
@@ -363,11 +533,17 @@ impl Server {
                 if !matches!(status, "done" | "empty" | "failed" | "ask") {
                     return Err("finish needs `status`: done, empty, failed or ask".into());
                 }
-                if status == "done" && (text.trim().len() < 4 || !self.ui.shows(text)) {
-                    return Err(format!(
-                        "{text:?} is not on screen, so it does not prove this is done"
-                    ));
+                let say = step["say"].as_str().unwrap_or("");
+                if status == "done" && (self.looping || !text.is_empty()) {
+                    self.proven(text)?;
+                    if self.looping {
+                        self.keep_way(text);
+                    }
                 }
+                if !self.looping && say.is_empty() {
+                    return Err("finish needs `say`: what to tell the user".into());
+                }
+                let text = if self.looping { text } else { say };
                 self.note("outcome", &format!("{status}\t{text}"));
                 return Ok(());
             }
@@ -378,25 +554,92 @@ impl Server {
         Ok(())
     }
 
+    /// Proof has to be there, and has to be new since the last final press.
+    fn proven(&mut self, text: &str) -> Result<(), String> {
+        if text.trim().len() < 4 {
+            return Err("`done` needs proof: words copied from the screen".into());
+        }
+        let wanted = squash(text);
+        if self
+            .before_press
+            .as_ref()
+            .is_some_and(|b| b.contains(&wanted))
+        {
+            return Err(format!(
+                "{text:?} was on the page before it was sent, so it proves nothing"
+            ));
+        }
+        let start = Instant::now();
+        while !self.ui.shows(text) {
+            if start.elapsed() > ms(2000) || self.stopped() {
+                return Err(format!(
+                    "{text:?} is not on screen, so it does not prove this is done"
+                ));
+            }
+            sleep(ms(60));
+        }
+        Ok(())
+    }
+
     fn fill(&mut self, step: &Value) -> Result<(), String> {
         let fields = step["fields"].as_object().ok_or("fill needs `fields`")?;
         let mut wrong = Vec::new();
         // Top to bottom, as a person would: one answer can reveal the next field.
-        let mut fields: Vec<(&String, &Value)> = fields.iter().collect();
-        fields.sort_by_key(|(key, _)| key.trim_matches(['[', ']']).parse::<u32>().unwrap_or(0));
-        for (key, value) in fields.iter().copied() {
+        let number = |key: &str| key.trim_matches(['[', ']']).parse::<u32>().ok();
+        let (mut numbered, mut named): (Vec<_>, Vec<_>) =
+            fields.iter().partition(|(key, _)| number(key).is_some());
+        numbered.sort_by_key(|(key, _)| number(key));
+        for (key, value) in numbered {
             if self.stopped() {
                 return Err(TAKEN_OVER.into());
             }
-            let result = match key.trim_matches(['[', ']']).parse() {
-                Ok(id) => trace::time(&format!("fill [{id}]"), || {
-                    form::fill(&mut self.ui, id, value)
-                }),
-                Err(_) => Err(format!("{key:?} is not a control number")),
-            };
-            if let Err(error) = result {
-                wrong.push(error);
+            let id = number(key).unwrap_or(0);
+            let name = self.ui.lasting_name(id);
+            let result = trace::time(&format!("fill [{id}]"), || {
+                form::fill(&mut self.ui, id, value)
+            });
+            match (result, name) {
+                (Err(error), _) => wrong.push(error),
+                (Ok(()), Some(name)) => self.went(Went::Fill(name)),
+                (Ok(()), None) => self.way = None,
             }
+        }
+        // By name, the topmost that is there comes next. The rest may be waiting
+        // for an answer to bring them up, but not for long.
+        let mut since = Instant::now();
+        while !named.is_empty() {
+            if self.stopped() {
+                return Err(TAKEN_OVER.into());
+            }
+            self.ui.refresh();
+            let height = |key: &str| match self.ui.named(key) {
+                Named::Control(id) => self.ui.place_of(id),
+                Named::Question(answers) => self.ui.place_of(answers[0]),
+                Named::Several | Named::Nothing => usize::MAX,
+            };
+            let heights: Vec<usize> = named.iter().map(|(key, _)| height(key)).collect();
+            let top = (0..named.len()).min_by_key(|&i| heights[i]).unwrap_or(0);
+            if heights[top] == usize::MAX {
+                if since.elapsed() < ms(1200) {
+                    sleep(ms(50));
+                    continue;
+                }
+                for (key, value) in named.drain(..) {
+                    if let Err(error) = form::fill_named(&mut self.ui, key, value) {
+                        wrong.push(error);
+                    }
+                }
+                break;
+            }
+            let (key, value) = named.remove(top);
+            let result = trace::time(&format!("fill {key:?}"), || {
+                form::fill_named(&mut self.ui, key, value)
+            });
+            match result {
+                Ok(Ok(())) => self.went(Went::Fill(key.clone())),
+                Ok(Err(error)) | Err(error) => wrong.push(error),
+            }
+            since = Instant::now();
         }
         if wrong.is_empty() {
             return Ok(());
@@ -498,6 +741,48 @@ impl Server {
         Err(format!("{text:?} {state} after {} s", most.as_secs()))
     }
 
+    /// Opens the page the front end named, and leaves it what the model would
+    /// have been told, so that the first turn can begin with it.
+    fn running_start(&mut self) {
+        let Some(dir) = self.state.clone() else {
+            return;
+        };
+        let Ok(address) = std::fs::read_to_string(dir.join("open")) else {
+            return;
+        };
+        let _ = std::fs::remove_file(dir.join("open"));
+        self.turn = self.allowed();
+        let start = Instant::now();
+        self.ui.refresh();
+        let front = || unsafe { GetForegroundWindow() };
+        let before = (front(), self.ui.address.clone());
+        let text = match desktop::open(&address) {
+            Ok(()) => {
+                // In a new tab of the same window, the old page is there for a
+                // moment yet, and may well be another job on the same site.
+                let host = crate::ui::host(&address);
+                while !self.stopped() && start.elapsed() < ms(8000) {
+                    self.ui.ready(ms(8000), || !self.stopped());
+                    self.ui.refresh();
+                    let now = &self.ui.address;
+                    let arrived = *now == address || (front(), now.clone()) != before;
+                    if arrived && crate::ui::host(now) == host && !self.ui.sparse() {
+                        break;
+                    }
+                    sleep(ms(50));
+                }
+                let view = self.look(false, true, None);
+                view[0]["text"].as_str().unwrap_or("").to_string()
+            }
+            Err(error) => format!("it did not open: {error}\n"),
+        };
+        self.acted += start.elapsed();
+        self.note("acted", &self.acted.as_millis().to_string());
+        // In one move, so that a half-written view is never read.
+        self.note("opened.part", &text);
+        let _ = std::fs::rename(dir.join("opened.part"), dir.join("opened"));
+    }
+
     /// Runs steps in order and stops at the first that fails.
     fn act(&mut self, arguments: &Value) -> (Vec<Value>, bool) {
         let Some(steps) = arguments["steps"].as_array() else {
@@ -525,6 +810,7 @@ impl Server {
                 step["do"].as_str(),
                 Some("open" | "focus" | "wait" | "finish")
             );
+            let steps_so_far = self.way.as_ref().map_or(0, Vec::len);
             let result = if self.stopped() {
                 Err(TAKEN_OVER.to_string())
             } else if front != program && !moving {
@@ -537,6 +823,11 @@ impl Server {
                 program = desktop::program(unsafe { GetForegroundWindow() });
             }
             if let Err(error) = result {
+                // What did not work is not part of the way. The fields of a form
+                // that did take are.
+                if let Some(way) = self.way.as_mut().filter(|_| step["do"] != "fill") {
+                    way.truncate(steps_so_far);
+                }
                 failure = Some(error);
                 break;
             }
@@ -618,9 +909,10 @@ fn tools() -> Value {
                         "type": "object",
                         "properties": {
                             "do": {"enum": ["fill", "click", "double_click", "right_click", "type", "key", "wait", "open", "focus", "scroll", "drag", "point", "remember", "finish"]},
-                            "el": {"type": "integer", "description": "control number"},
-                            "fields": {"type": "object", "description": "fill: control number to value. Text, true/false, an option's name (also for a group), or a full file path for an upload button."},
-                            "text": {"type": "string", "description": "type: the text. key: e.g. ctrl+s. wait: words you are sure will appear, or none to wait until the page is ready. open: app, file or URL. focus: part of a window title. point: caption. remember: a lasting preference. finish: proof, quoted from the screen."},
+                            "el": {"type": ["integer", "string"], "description": "control number, or its exact name"},
+                            "fields": {"type": "object", "description": "fill: control number (or exact name, or question) to value. Text, true/false, an option's name (also for a group), a list of them, or a full file path for an upload button."},
+                            "text": {"type": "string", "description": "type: the text. key: e.g. ctrl+s. wait: words you are sure will appear, or none to wait until the page is ready. open: app, file or URL. focus: part of a window title. point: caption. remember: a lasting preference. finish: proof, words quoted from the screen."},
+                            "say": {"type": "string", "description": "finish: one short sentence for the user"},
                             "gone": {"type": "boolean", "description": "wait until the words are gone"},
                             "ms": {"type": "integer", "description": "longest wait"},
                             "x": {"type": "integer", "description": "picture position, only when no number fits"},
@@ -662,11 +954,29 @@ pub fn serve() {
         ring: None,
         facing: String::new(),
         shown: Vec::new(),
+        looping: std::env::var_os("MACH9_LOOP").is_some(),
         acted: Duration::ZERO,
+        way: Some(Vec::new()),
+        guided: Vec::new(),
+        before_press: None,
     };
     let mut out = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
+    let (sender, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let _ = sender.send(line);
+        }
+    });
+    loop {
+        // Between calls, the front end may ask for a page to be opened.
+        let line = match lines.recv_timeout(ms(10)) {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Timeout) => {
+                server.running_start();
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -750,6 +1060,35 @@ mod tests {
         ] {
             assert!(!runs_code(target), "{target}");
         }
+    }
+
+    #[test]
+    fn a_way_is_told_in_order_and_without_answers() {
+        let way = [
+            Went::Wait,
+            Went::Fill("Email".into()),
+            Went::Fill("Say \"hi\"".into()),
+            Went::Click("Next".into()),
+            Went::Wait,
+            Went::Wait,
+            Went::Fill("Why?".into()),
+            Went::Proof("Thank you".into()),
+        ];
+        assert_eq!(
+            tell_way(
+                &way,
+                &HashMap::from([("Why?".into(), vec!["a".into(), "b".into()])])
+            ),
+            r#"fill "Email", "Say \"hi\""; click "Next"; wait; fill "Why?" one of [a | b]; finish done, proof "Thank you""#
+        );
+    }
+
+    #[test]
+    fn what_a_list_offers_is_not_forgotten_by_the_next_round() {
+        let path = r#"fill "City", "Gender" one of [Male | Decline (he/him)], "Pet"; wait"#;
+        let known = known_options(path, "Gender").unwrap();
+        assert_eq!(known, ["Male", "Decline (he/him)"]);
+        assert!(known_options(path, "City").is_none() && known_options(path, "Pet").is_none());
     }
 
     #[test]

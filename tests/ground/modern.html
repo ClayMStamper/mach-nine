@@ -1,0 +1,98 @@
+<!doctype html>
+<!-- Built the way hosted application forms are: few native controls, state kept
+     in script, and little of it said to accessibility. -->
+<html lang="en"><head><meta charset="utf-8"><title>Application form</title>
+<style>
+ body{font:16px system-ui;margin:0;padding:0 16px;background:#fff;color:#111}
+ .q{margin:20px 0 6px;font-weight:600}
+ input[type=text],[contenteditable]{width:100%;box-sizing:border-box;padding:9px;font:inherit;border:1px solid #888}
+ [contenteditable]{min-height:70px}
+ button{padding:9px 16px;font:inherit}
+ .pick{background:#fff;border:1px solid #888;margin-right:8px}.pick.active{background:#114;color:#fff}
+ .select{position:relative;border:1px solid #888;padding:8px;min-height:22px;display:flex}
+ .select input{border:0;outline:0;font:inherit;background:transparent;flex:1;min-width:4px;padding:0}
+ .value{margin-right:6px}.holder{position:absolute;color:#777;pointer-events:none}
+ .menu{position:absolute;left:0;right:0;top:100%;background:#fff;border:1px solid #888;z-index:5;max-height:170px;overflow:auto}
+ [role=option]{padding:8px;cursor:pointer}[role=option].hot{background:#dde}
+ .hide{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+ fieldset{border:0;padding:0;margin:20px 0 0}legend{font-weight:600}.err{color:#b00}
+</style></head><body><form id="form" novalidate></form>
+<script>
+const id = location.pathname.split('/').pop(), flags = new URLSearchParams(location.search);
+const state = {tools: [], updates: true}, form = document.getElementById('form');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const add = html => { const d = document.createElement('div'); d.innerHTML = html; form.append(d); return d; };
+
+function text(key, label, required) {
+  const d = add(`<div class="q"><label for="${key}">${label}${required ? '<span aria-hidden="true">*</span>' : ''}</label></div><input type="text" id="${key}" ${required ? 'aria-required="true"' : ''}>`);
+  d.querySelector('input').oninput = e => state[key] = e.target.value;
+}
+// A searching select in the style of react-select: the choice is shown beside an
+// input that stays empty.
+function select(key, label, options, changed, before) {
+  const d = document.createElement('div');
+  d.innerHTML = `<div class="q" id="l-${key}">${label}</div><div class="select"><div class="holder">Select...</div>
+    <input id="${key}" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-labelledby="l-${key}" autocomplete="off"></div>`;
+  before ? before.before(d) : form.append(d);
+  const box = d.querySelector('.select'), input = d.querySelector('input'); let menu, hot = 0;
+  const hits = () => options.filter(o => o.toLowerCase().includes(input.value.toLowerCase()));
+  const close = () => { menu?.remove(); menu = null; input.setAttribute('aria-expanded', 'false'); };
+  const choose = o => { state[key] = o; input.value = ''; box.querySelector('.value')?.remove(); box.querySelector('.holder')?.remove();
+    const v = document.createElement('div'); v.className = 'value'; v.textContent = o; box.prepend(v); close(); changed?.(o); };
+  const draw = () => { menu?.remove(); menu = document.createElement('div'); menu.className = 'menu'; menu.setAttribute('role', 'listbox');
+    const found = hits(); if (!found.length) menu.textContent = 'No options';
+    found.forEach((o, i) => { const e = document.createElement('div'); e.setAttribute('role', 'option'); e.textContent = o; if (i === hot) e.className = 'hot';
+      e.onmousedown = ev => ev.preventDefault(); e.onclick = () => choose(o); menu.append(e); });
+    box.append(menu); input.setAttribute('aria-expanded', 'true'); };
+  box.onmousedown = e => { if (e.target.closest('.menu')) return; if (e.target !== input) e.preventDefault(); input.focus(); menu ? close() : draw(); };
+  input.oninput = () => { hot = 0; draw(); };
+  input.onblur = close;
+  input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); if (menu && hits()[hot]) choose(hits()[hot]); } if (e.key === 'Escape') close(); };
+}
+// Yes and no as plain buttons; which one is chosen is only a colour.
+function yesno(key, label) {
+  const d = add(`<div class="q">${label}</div><button type="button" class="pick">Yes</button><button type="button" class="pick">No</button>`);
+  for (const b of d.querySelectorAll('button')) b.onclick = () => { state[key] = b.textContent;
+    d.querySelectorAll('button').forEach(o => o.classList.toggle('active', o === b)); };
+}
+// A button that opens a list, and then wears the answer as its name.
+function listbutton(key, label, options, before) {
+  const d = document.createElement('div');
+  d.innerHTML = `<div class="q" id="l-${key}">${label}</div><div style="position:relative"><button type="button" id="${key}" aria-haspopup="listbox" aria-label="${label} Select One">Select One</button></div>`;
+  before.before(d); const b = d.querySelector('button');
+  b.onclick = async () => { if (d.querySelector('.menu')) { d.querySelector('.menu').remove(); return; } await wait(150);
+    const m = document.createElement('div'); m.className = 'menu'; m.setAttribute('role', 'listbox');
+    for (const o of options) { const e = document.createElement('div'); e.setAttribute('role', 'option'); e.textContent = o;
+      e.onclick = () => { state[key] = o; b.textContent = o; b.setAttribute('aria-label', `${label} ${o}`); m.remove(); }; m.append(e); }
+    b.after(m); };
+}
+
+text('first', 'First Name', true); text('last', 'Last Name', true); text('email', 'Email', true);
+const resume = add(`<div class="q" id="l-resume">Resume/CV</div><div role="group" aria-labelledby="l-resume"><button type="button">Attach</button><input class="hide" type="file" tabindex="-1" aria-hidden="true"><p id="file"></p></div>`);
+resume.querySelector('button').onclick = () => resume.querySelector('input').click();
+resume.querySelector('input').onchange = async e => { const f = e.target.files[0]?.name; await wait(400); state.resume = f; document.getElementById('file').textContent = f; };
+let anchor;
+select('country', 'Country', ['Canada', 'Mexico', 'United Kingdom', 'United States', 'United States Minor Outlying Islands'], c => {
+  // The question the first look could not have shown.
+  if (c === 'United States' && !document.getElementById('region') && !flags.has('plain')) listbutton('region', 'State', ['California', 'Texas', 'Washington'], anchor); });
+anchor = add(''); 
+yesno('authorized', 'Are you legally authorized to work in the United States?');
+yesno('sponsor', 'Will you now or in the future require sponsorship?');
+const tools = add(`<fieldset><legend>Which engines have you shipped with?</legend>${['Unreal Engine', 'Unity', 'Godot', 'In-house'].map(t => `<label><input type="checkbox" value="${t}"> ${t}</label> `).join('')}</fieldset>`);
+for (const c of tools.querySelectorAll('input')) c.onchange = () => state.tools = [...tools.querySelectorAll(':checked')].map(x => x.value);
+const why = add(`<div class="q" id="l-why">Why this team?</div><div contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="l-why"></div>`);
+why.querySelector('[contenteditable]').oninput = e => state.why = e.target.innerText.trim();
+const more = add(`<div class="q" id="l-more">Anything else?</div><div contenteditable="true" aria-labelledby="l-more"></div>`);
+more.querySelector('[contenteditable]').oninput = e => state.more = e.target.innerText.trim();
+select('gender', 'Gender', ['Male', 'Female', 'Non-binary', 'Decline To Self Identify']);
+if (flags.has('extra')) text('notice', 'What is your notice period?', false);
+const keep = add(`<p><label><input type="checkbox" checked> Email me about other openings</label></p>`);
+keep.querySelector('input').onchange = e => state.updates = e.target.checked;
+const end = add(`<p class="err" role="alert"></p><button type="submit">Submit Application</button>`);
+form.onsubmit = async e => { e.preventDefault();
+  const missing = ['first', 'last', 'email', 'resume', 'country', 'authorized', 'sponsor'].concat(document.getElementById('region') ? ['region'] : []).filter(k => !state[k]);
+  if (missing.length) { end.querySelector('.err').textContent = 'This field is required: ' + missing.join(', '); return; }
+  const b = end.querySelector('button'); b.disabled = true; b.textContent = 'Submitting...';
+  await wait(700); await fetch('/submit/' + id, {method: 'POST', body: JSON.stringify(state)});
+  document.body.innerHTML = `<h2>Thank you for applying</h2><p>Your application ${id}-${1000 + +id} is with the team.</p>`; };
+</script></body></html>

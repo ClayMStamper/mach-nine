@@ -207,3 +207,31 @@ it by hand. That has not yet been seen to work by itself.
 
 Still conjecture: reading only the changed part of a picture (from 10), and
 acting while the user is still talking.
+
+**v3, the plan.** Measured first, on the form above, 11.3 s:
+
+| Where the time goes | |
+| --- | --- |
+| Each turn, before the model says anything | about 1.0 s, four times |
+| The model writing a page of answers | 0.5 to 0.7 s, twice |
+| Acting, of which the page's own delays are 1.8 s | 4.3 s |
+
+So turns are the cost, not words. Conjectures to build and test:
+
+- **A running start** (completes 2). The program can open an item's page and read
+  it before the model is asked anything. Saves the first turn.
+- **The trodden path** (completes 2, 4). The tenth form on a site is like the first.
+  Keep the names of the steps that worked there, never the answers, so that the
+  model can say the whole route in one breath.
+- **The last word rides along** (completes 4). If the last act proves the job done,
+  the closing remark can travel with it.
+- **No surprises at the threshold** (completes 12). The paths above mean pressing
+  Submit on a page the model has not read. So nothing is sent while the form holds
+  a question the model has neither seen nor answered.
+- **A second practice ground**, built the way real sites build forms: a frame,
+  drop-downs that are not drop-downs, yes and no as plain buttons, a question
+  that appears because of an answer, a box ticked in advance.
+
+Measured and left out: **acting while the model is still writing.** It would save
+half a second a page, and two parties would have to agree on which steps were
+already done. That is a bad trade next to "never press Submit twice".

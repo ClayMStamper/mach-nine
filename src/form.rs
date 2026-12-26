@@ -8,7 +8,7 @@ use serde_json::Value;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::desktop;
-use crate::ui::{self, Control, Ui, squash};
+use crate::ui::{self, Control, Named, Ui, squash};
 
 type Outcome = Result<(), String>;
 
@@ -48,6 +48,49 @@ pub fn took(wanted: &str, now: &str) -> bool {
 }
 
 pub fn fill(ui: &mut Ui, id: u32, wanted: &Value) -> Outcome {
+    set(ui, id, wanted)?;
+    ui.has_answered(id);
+    Ok(())
+}
+
+/// Fills in whatever goes by this name on the page. The outer error means that
+/// nothing does, so far.
+pub fn fill_named(ui: &mut Ui, name: &str, wanted: &Value) -> Result<Outcome, String> {
+    match ui.named(name) {
+        Named::Control(id) => Ok(fill(ui, id, wanted)),
+        Named::Question(answers) => Ok(press_answer(ui, name, &answers, wanted)),
+        Named::Several => Err(format!("{name:?} fits several things: use a number")),
+        Named::Nothing => Err(format!("nothing here is called {name:?}")),
+    }
+}
+
+/// Yes and no as plain buttons under a question. Only their colour says which
+/// is chosen, so the proof is that the right one was under the pointer.
+fn press_answer(ui: &mut Ui, question: &str, answers: &[u32], wanted: &Value) -> Outcome {
+    let text = match wanted {
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => if *b { "yes" } else { "no" }.to_string(),
+        other => other.to_string(),
+    };
+    let all = answers.iter().filter_map(|id| ui.controls.get(id));
+    let all: Vec<Control> = all.cloned().collect();
+    let choice = pick(&all, &text).cloned().ok_or_else(|| {
+        format!(
+            "{question:?} has no single answer {text:?} ({})",
+            offered(&all, &text)
+        )
+    })?;
+    let mut ids = answers.iter().copied();
+    let id = ids.find(|id| ui.controls.get(id).is_some_and(|c| c.name == choice.name));
+    let id = id.ok_or("the answer moved")?;
+    let (x, y) = ui.aim(id)?;
+    desktop::move_to(x, y, Duration::ZERO);
+    desktop::click(false, 1);
+    ui.has_answered(id);
+    Ok(())
+}
+
+fn set(ui: &mut Ui, id: u32, wanted: &Value) -> Outcome {
     let control = ui.find_again(id)?;
     let label = format!("[{id}] {:?}", control.name);
     if !control.enabled {
@@ -58,6 +101,9 @@ pub fn fill(ui: &mut Ui, id: u32, wanted: &Value) -> Outcome {
             "{label} is a password field: ask the user to fill it in"
         ));
     }
+    if let (Value::Array(several), "group") = (wanted, control.kind) {
+        return tick(ui, &control, &label, several);
+    }
     let text = match wanted {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
@@ -66,10 +112,31 @@ pub fn fill(ui: &mut Ui, id: u32, wanted: &Value) -> Outcome {
     };
     match control.kind {
         "checkbox" | "radio" => switch(ui, id, &label, &text),
+        "group" if Path::new(&text).is_absolute() => {
+            let mut buttons = ui.choices(&control);
+            buttons.retain(|c| c.kind == "button");
+            match &buttons[..] {
+                [only] => {
+                    let id = ui.id_of(only).ok_or("the upload button moved")?;
+                    attach(ui, id, &label, &text)
+                }
+                _ => Err(format!("{label} has no single button for a file")),
+            }
+        }
         "group" => answer(ui, &control, &label, &text),
         "combobox" => choose(ui, id, &control, &label, &text),
         "button" if Path::new(&text).is_absolute() => attach(ui, id, &label, &text),
         "edit" => write(ui, id, &control, &label, &text),
+        "button" if ui.is_answer(id) => {
+            let meant = squash(&text) == squash(&control.name) || text == "yes" || text == "true";
+            if !meant {
+                return Err(format!("{label}: press the other answer instead"));
+            }
+            let (x, y) = ui.aim(id)?;
+            desktop::move_to(x, y, Duration::ZERO);
+            desktop::click(false, 1);
+            Ok(())
+        }
         other => Err(format!("{label} is a {other}, not a field")),
     }
 }
@@ -80,7 +147,8 @@ fn write(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> Ou
         return write_date(&parts, label, text);
     }
     ui::focus(control);
-    if ui::set_value(control, text)
+    if !control.multiline
+        && ui::set_value(control, text)
         && until(150, || {
             ui::value_now(control).is_some_and(|v| took(text, &v))
         })
@@ -218,6 +286,20 @@ fn meant(names: &[&str], text: &str) -> Option<usize> {
     if let Some(exact) = names.iter().position(|n| squash(n) == wanted) {
         return Some(exact);
     }
+    // "Decline to self-identify" is "Decline To Self Identify".
+    let plain = |s: &str| {
+        let words = s.split(|c: char| !c.is_alphanumeric());
+        words
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let bare = plain(&wanted);
+    if !bare.is_empty()
+        && let Some(same) = only(&|name| plain(name) == bare)
+    {
+        return Some(same);
+    }
     if let Some(longer) = only(&|name| name.starts_with(&wanted)) {
         return Some(longer);
     }
@@ -236,17 +318,62 @@ fn meant(names: &[&str], text: &str) -> Option<usize> {
     })
 }
 
-fn offered(options: &[Control]) -> String {
-    let names: Vec<String> = options
-        .iter()
-        .take(12)
-        .map(|o| ui::clip(&o.name, 40))
-        .collect();
-    if names.is_empty() {
-        "nothing was offered".into()
-    } else {
-        format!("offered: {}", names.join(", "))
+fn offered(options: &[Control], text: &str) -> String {
+    let names: Vec<&str> = options.iter().map(|o| o.name.as_str()).collect();
+    let near = nearest(&names, text);
+    match near.len() {
+        0 => "nothing was offered".into(),
+        some if some < names.len() => {
+            format!(
+                "offered: {}, and {} more",
+                near.join(", "),
+                names.len() - some
+            )
+        }
+        _ => format!("offered: {}", near.join(", ")),
     }
+}
+
+/// A dozen of the options, those that share a word with what was wanted first.
+fn nearest(names: &[&str], text: &str) -> Vec<String> {
+    let text = squash(text);
+    let words: Vec<&str> = text.split(' ').filter(|w| w.len() > 2).collect();
+    let mut names: Vec<&str> = names.to_vec();
+    names.sort_by_key(|n| !squash(n).split(' ').any(|w| words.contains(&w)));
+    names.iter().take(12).map(|n| ui::clip(n, 40)).collect()
+}
+
+/// A question that takes several answers: exactly these end up ticked.
+fn tick(ui: &mut Ui, group: &Control, label: &str, wanted: &[Value]) -> Outcome {
+    let mut choices = ui.choices(group);
+    choices.retain(|c| c.kind == "checkbox");
+    let mut chosen = Vec::new();
+    for text in wanted {
+        let text = text.as_str().unwrap_or("");
+        let choice = pick(&choices, text).ok_or_else(|| {
+            format!(
+                "{label} has no single choice {text:?} ({})",
+                offered(&choices, text)
+            )
+        })?;
+        chosen.push(choice.name.clone());
+    }
+    for choice in &choices {
+        let want = chosen.contains(&choice.name);
+        if ui::is_on(choice) == Some(want) {
+            continue;
+        }
+        ui::switch(choice);
+        if !until(300, || ui::is_on(choice) == Some(want)) {
+            let (x, y) = ui.aim_at(choice.clone(), None)?;
+            desktop::move_to(x, y, Duration::ZERO);
+            desktop::click(false, 1);
+            if !until(400, || ui::is_on(choice) == Some(want)) {
+                return Err(format!("{label}: {:?} would not change", choice.name));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A question with its choices, answered by the name of the choice.
@@ -255,7 +382,7 @@ fn answer(ui: &mut Ui, group: &Control, label: &str, text: &str) -> Outcome {
     let Some(choice) = pick(&choices, text).cloned() else {
         return Err(format!(
             "{label} has no single choice {text:?} ({})",
-            offered(&choices)
+            offered(&choices, text)
         ));
     };
     if choice.on.is_some() {
@@ -264,15 +391,7 @@ fn answer(ui: &mut Ui, group: &Control, label: &str, text: &str) -> Outcome {
             return Ok(());
         }
     }
-    ui::scroll_to(&choice);
-    ui.refresh();
-    let id = ui
-        .controls
-        .iter()
-        .find(|(_, c)| c.name == choice.name && c.kind == choice.kind && c.rect == choice.rect)
-        .map(|(id, _)| *id)
-        .ok_or_else(|| format!("{label}: {:?} moved", choice.name))?;
-    let (x, y) = ui.aim(id)?;
+    let (x, y) = ui.aim_at(choice.clone(), None)?;
     desktop::move_to(x, y, Duration::ZERO);
     desktop::click(false, 1);
     match choice.on {
@@ -284,9 +403,11 @@ fn answer(ui: &mut Ui, group: &Control, label: &str, text: &str) -> Outcome {
 }
 
 fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> Outcome {
-    let settled = |c: &Control| ui::value_now(c).is_some_and(|v| squash(&v) == squash(text));
     if control.closed_list {
         return choose_listed(ui, control, label, text);
+    }
+    if ui.wears(control, text) {
+        return Ok(());
     }
     // One that searches needs real typing, then a choice from what it offers.
     if ui::value_now(control).is_some() {
@@ -308,33 +429,47 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
         pick(&seen, text).is_some()
     });
     if !found {
+        // Nothing matched the search, so say what there is without one.
+        if ui::value_now(control).is_some_and(|v| !v.is_empty()) {
+            type_over(ui, id, "")?;
+            until(700, || {
+                seen = ui.options();
+                !seen.is_empty()
+            });
+        }
+        if (1..=12).contains(&seen.len()) {
+            let names = seen.iter().map(|o| ui::clip(&o.name, 40)).collect();
+            ui.lists.insert(control.name.clone(), names);
+        }
         let _ = desktop::press("escape");
         return Err(format!(
             "{label} has no single option {text:?} ({})",
-            offered(&seen)
+            offered(&seen, text)
         ));
     }
-    // Lists refresh as they load, so choose from the latest.
-    sleep(Duration::from_millis(60));
-    seen = ui.options();
-    let option = pick(&seen, text).ok_or_else(|| format!("{label}: the list changed"))?;
-    let (x, y) = option.center();
-    if ui
-        .at(x, y)
-        .is_none_or(|under| !squash(&option.name).contains(&squash(&under.name)))
-    {
-        return Err(format!("{label}: {:?} is covered", option.name));
+    // Lists refresh as they load, and a redrawn option is a different one.
+    let mut last = String::new();
+    for _ in 0..4 {
+        sleep(Duration::from_millis(40));
+        seen = ui.options();
+        let Some(option) = pick(&seen, text).cloned() else {
+            continue;
+        };
+        let name = option.name.clone();
+        match ui.aim_at(option, None) {
+            Ok((x, y)) => {
+                desktop::move_to(x, y, Duration::ZERO);
+                desktop::click(false, 1);
+                if until(1000, || ui.wears(control, &name)) {
+                    return Ok(());
+                }
+                return Err(format!("{label} does not show {name:?} after choosing it"));
+            }
+            Err(error) => last = error,
+        }
     }
-    let name = option.name.clone();
-    desktop::move_to(x, y, Duration::ZERO);
-    desktop::click(false, 1);
-    let shown = |c: &Control| ui::value_now(c).is_some_and(|v| squash(&v) == squash(&name));
-    let closed = until(800, || pick(&ui.options(), &name).is_none());
-    if shown(control) || settled(control) || (closed && ui::value_now(control).is_none()) {
-        Ok(())
-    } else {
-        Err(format!("{label} does not show {name:?} after choosing it"))
-    }
+    let _ = desktop::press("escape");
+    Err(format!("{label}: {last}"))
 }
 
 /// A plain drop-down: open it, find the one option that is meant, choose it.
@@ -357,7 +492,7 @@ fn choose_listed(ui: &mut Ui, control: &Control, label: &str, text: &str) -> Out
         desktop::press("escape")?;
         return Err(format!(
             "{label} has no single option {text:?} ({})",
-            offered(&options)
+            offered(&options, text)
         ));
     };
     // Selecting it through accessibility reports success and changes nothing;
@@ -399,11 +534,9 @@ fn attach(ui: &mut Ui, id: u32, label: &str, path: &str) -> Outcome {
     if !until(5000, dialog) {
         return Err(format!("{label} did not open a file dialog"));
     }
-    let is_name = |c: &Control| c.kind == "edit" && c.name.starts_with("File name");
     let mut name = None;
     until(4000, || {
-        ui.refresh();
-        name = ui.controls.values().find(|c| is_name(c)).cloned();
+        name = ui.box_named("File name");
         name.is_some()
     });
     let name = name.ok_or("the file dialog has no name box")?;
@@ -457,6 +590,21 @@ mod tests {
             None
         );
         assert_eq!(meant(&[], "x"), None);
+        let gender = ["Male", "Decline To Self Identify"];
+        assert_eq!(meant(&gender, "Decline to self-identify"), Some(1));
+        // Punctuation alone may be all that tells two apart: then it is neither.
+        assert_eq!(meant(&["C", "C#", "C++"], "c-"), None);
+        assert_eq!(meant(&["C", "C#", "C++"], "C#"), Some(1));
+    }
+
+    #[test]
+    fn what_is_offered_starts_with_what_comes_close() {
+        let near = nearest(
+            &["Male", "Female", "Decline To Self Identify"],
+            "Decline to say",
+        );
+        assert_eq!(near[0], "Decline To Self Identify");
+        assert_eq!(near.len(), 3);
     }
 
     #[test]

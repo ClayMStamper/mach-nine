@@ -66,6 +66,8 @@ function pageOne() {
    <p class="err" id="err" role="alert"></p><button id="next">Next</button>`;
   control(name_('name'), 'name'); control(name_('email'), 'email'); control(name_('phone'), 'phone', phone); control(name_('link'), 'link');
   typeahead(name_('city'), 'city');
+  // As long as a real list of countries.
+  if (on('long')) for (let i = 0; i < 190; i++) { const o = document.createElement('option'); o.textContent = `Land ${String(i).padStart(3, '0')}`; name_('country').insertBefore(o, name_('country').children[2]); }
   name_('country').onchange = e => state.country = e.target.value;
   name_('resume').onchange = e => state.resume = e.target.files[0]?.name;
   name_('next').onclick = async () => {

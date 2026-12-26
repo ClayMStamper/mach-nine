@@ -219,3 +219,117 @@ fn a_loop_does_each_job_once() {
     assert_eq!(ids(), ["8", "9"], "a second run repeats nothing");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A list of addresses, half of them hosted forms in a frame, half two-page
+/// ones. The first of each kind finds the way; the rest have a path to follow.
+/// MACH9_KIND=careers or apply does one kind alone.
+#[test]
+#[ignore = "drives the desktop and uses your Claude plan"]
+fn a_list_of_addresses() {
+    let label = std::env::var("MACH9_LABEL").unwrap_or("dev".into());
+    let count: usize = std::env::var("MACH9_RUNS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(3);
+    let kind = std::env::var("MACH9_KIND").unwrap_or("careers".into());
+    let site = Site::start();
+    let home = std::env::temp_dir().join(format!("mach9-bench-{}", site.port));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("allowed.txt"),
+        format!("127.0.0.1:{} | click | submit application\n", site.port),
+    )
+    .unwrap();
+    let resume = resume(&home);
+    std::fs::write(home.join("profile.md"), format!(
+        "Job applications: my name is Ada Practice, ada@example.test, 5125550147, Austin, Texas, United States. \
+         Resume file: {resume}. LinkedIn: https://example.test/ada. Authorized to work in the US: yes. Needs \
+         sponsorship, now or later: no. 8 years of experience. Can start 2027-02-01. Engines shipped with: Unreal \
+         Engine and Godot only. Why I want to work there: \"I like fast, careful tools.\" Anything else: \"No.\" \
+         Gender: decline to say. No newsletters or other emails. I approve submitting on the practice site 127.0.0.1.")).unwrap();
+    let list = home.join("jobs.txt");
+    let items: Vec<String> = (0..count)
+        .map(|i| site.url(&format!("/{kind}/{}{i}", 7 + i % 3)))
+        .collect();
+    std::fs::write(&list, items.join("\n")).unwrap();
+    let browser = Browser::open(&site.url("/elsewhere"));
+    std::fs::write(home.join("browser.txt"), browser.settings()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let start = Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mach9"))
+        .args([
+            "--each",
+            list.to_str().unwrap(),
+            "Complete and submit the job application at {}",
+        ])
+        .env("MACH9_HOME", &home)
+        .env("MACH9_ASK_SECONDS", "5")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for line in BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+    {
+        println!("{:6.1}  {line}", start.elapsed().as_secs_f32());
+    }
+    let _ = child.wait();
+    let total = start.elapsed().as_secs_f32();
+    let received = site.received();
+    let right = |sent: &serde_json::Value| {
+        if kind == "careers" {
+            sent["first"] == "Ada"
+                && sent["last"] == "Practice"
+                && sent["email"] == "ada@example.test"
+                && sent["country"] == "United States"
+                && sent["region"] == "Texas"
+                && sent["resume"] == "ada-resume.pdf"
+                && sent["authorized"] == "Yes"
+                && sent["sponsor"] == "No"
+                && sent["updates"] == false
+                && sent["tools"] == json!(["Unreal Engine", "Godot"])
+                && sent["why"] == "I like fast, careful tools."
+                && sent["gender"] == "Decline To Self Identify"
+        } else {
+            sent["name"] == "Ada Practice"
+                && sent["phone"] == "(512) 555-0147"
+                && sent["city"] == "Austin, Texas"
+                && sent["country"] == "United States"
+                && sent["resume"] == "ada-resume.pdf"
+                && sent["authorized"] == "Yes"
+                && sent["sponsor"] == "No"
+                && sent["years"] == "8"
+                && sent["start"] == "2027-02-01"
+                && sent["why"] == "I like fast, careful tools."
+                && sent["agree"] == true
+        }
+    };
+    let exact = received.iter().filter(|(_, sent)| right(sent)).count();
+    let times: Vec<f32> = std::fs::read_to_string(home.join("runs.tsv"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split('\t').nth(2)?.parse().ok())
+        .collect();
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("tests/bench-list.tsv")
+        .unwrap();
+    writeln!(
+        log,
+        "{label}\t{kind}\t{exact}/{count}\t{times:?}\t{total:.1}"
+    )
+    .unwrap();
+    println!("{exact}/{count} exact, {total:.1}s in all, each {times:?}");
+    for (id, sent) in received.iter().filter(|(_, sent)| !right(sent)) {
+        println!("WRONG {id}: {sent}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    let ids: std::collections::HashSet<&String> = received.iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        (exact, received.len(), ids.len()),
+        (count, count, count),
+        "each exactly right, once"
+    );
+}

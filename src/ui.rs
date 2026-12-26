@@ -51,6 +51,9 @@ pub struct Control {
     pub password: bool,
     pub required: bool,
     pub invalid: bool,
+    /// More than one line. It may be a rich text box, which shows what is set
+    /// directly but never tells its page, so these are always typed into.
+    pub multiline: bool,
     /// A plain drop-down: it takes only values it already has.
     pub closed_list: bool,
     /// For things that can be on or off.
@@ -128,14 +131,42 @@ fn kind_of(control: i32) -> Option<&'static str> {
 }
 
 fn mark(control: &Control) -> u64 {
+    mark_of(control.kind, &control.name)
+}
+
+fn mark_of(kind: &str, name: &str) -> u64 {
     let mut hash = DefaultHasher::new();
-    (control.kind, &control.name).hash(&mut hash);
+    (kind, name).hash(&mut hash);
     hash.finish()
+}
+
+/// Buttons of the window itself, not of what is in it.
+const FRAME: &[&str] = &["minimize", "maximize", "restore", "close"];
+
+/// The last sentence of a run of text, which is what the controls after it are about.
+fn tail(text: &str) -> &str {
+    let text = text.trim();
+    let body = text.trim_end_matches(['?', '*', '.', '!', ' ']);
+    let start = [". ", "! ", "? ", "* "]
+        .iter()
+        .filter_map(|end| body.rfind(end).map(|at| at + end.len()))
+        .max();
+    &text[start.unwrap_or(0)..]
+}
+
+/// What a name on the screen turned out to stand for.
+#[derive(Debug, PartialEq)]
+pub enum Named {
+    Control(u32),
+    /// A question in plain text, answered by one of the buttons after it.
+    Question(Vec<u32>),
+    Several,
+    Nothing,
 }
 
 /// What fits, in order. What is on screen has first claim on the room, and
 /// what is scrolled out of sight shares the rest, from the end nearest to it.
-fn within(lines: &[(bool, String)], most: usize) -> (String, usize) {
+fn within(lines: &[(bool, String)], most: usize) -> (String, Vec<bool>) {
     let mut room = most;
     let mut keep = vec![false; lines.len()];
     let mut claim = |i: usize| {
@@ -165,7 +196,20 @@ fn within(lines: &[(bool, String)], most: usize) -> (String, usize) {
         .filter(|(_, k)| **k)
         .map(|(l, _)| l.1.as_str())
         .collect();
-    (out, keep.iter().filter(|k| !**k).count())
+    (out, keep)
+}
+
+fn words(controls: &[(Vec<i32>, Control)]) -> String {
+    let mut all = String::new();
+    for (_, c) in controls {
+        all += &c.name;
+        all.push(' ');
+        if c.kind != "document" && !c.password {
+            all += &c.value;
+            all.push(' ');
+        }
+    }
+    squash(&all)
 }
 
 fn says_busy(control: &Control) -> bool {
@@ -184,6 +228,7 @@ fn says_busy(control: &Control) -> bool {
     word && name.len() < 40 || control.kind == "progress" && !control.value.starts_with("100")
 }
 
+#[derive(Clone)]
 enum Line {
     Control(u32),
     Text(String),
@@ -211,14 +256,26 @@ pub struct Ui {
     /// The same, but only what is on screen now. A long chat has thousands of
     /// controls scrolled out of sight.
     in_sight: IUIAutomationCondition,
+    /// Only what lists are made of.
+    items: IUIAutomationCondition,
     numbers: HashMap<Vec<i32>, u32>,
     /// What is on screen now, by number.
     pub controls: HashMap<u32, Control>,
     /// Everything ever numbered: a control may come back from behind a dialog.
     known: HashMap<u32, Control>,
     told: Option<Told>,
+    /// Marks of every control and question the model has ever been told of.
+    aware: HashSet<u64>,
+    /// Controls the model has given a value.
+    answered: HashSet<u32>,
+    /// What some drop-downs offer, by name, learned by asking for what they do not.
+    pub lists: HashMap<String, Vec<String>>,
+    /// The latest reading, in order.
+    order: Vec<Line>,
     /// Marks of everything visible at the last reading.
     seen: HashSet<u64>,
+    /// The same with everything scrolled out of sight.
+    held: HashSet<u64>,
     /// How many pieces of text were in sight, besides the title.
     texts: usize,
     pub address: String,
@@ -266,7 +323,10 @@ impl Ui {
             let shown =
                 uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
             let in_sight = uia.CreateAndCondition(&wanted, &shown)?;
+            let item = number(UIA_ListItemControlTypeId.0);
+            let items = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &item)?;
             Ok(Ui {
+                items,
                 uia,
                 cache,
                 wanted,
@@ -275,7 +335,12 @@ impl Ui {
                 controls: HashMap::new(),
                 known: HashMap::new(),
                 told: None,
+                aware: HashSet::new(),
+                answered: HashSet::new(),
+                lists: HashMap::new(),
+                order: Vec::new(),
                 seen: HashSet::new(),
+                held: HashSet::new(),
                 texts: 0,
                 address: String::new(),
             })
@@ -322,10 +387,12 @@ impl Ui {
                 .unwrap_or_default()
         };
         // In the middle of a redraw Windows may answer with nothing at all.
-        // That is a failure to look, not an empty screen.
-        for _ in 0..8 {
+        // That is a failure to look, not an empty screen. A page without a list
+        // open, though, is nothing special.
+        let tries = if which == &self.items { 1 } else { 8 };
+        for _ in 0..tries {
             all = fetch(window);
-            if !all.is_empty() {
+            if !all.is_empty() || tries == 1 {
                 break;
             }
             sleep(Duration::from_millis(40));
@@ -362,6 +429,7 @@ impl Ui {
             .filter(|(_, c)| c.visible)
             .map(|(_, c)| mark(c))
             .collect();
+        self.held = found.iter().map(|(_, c)| mark(c)).collect();
         let title = squash(&desktop::title(window));
         self.texts = found
             .iter()
@@ -424,6 +492,7 @@ impl Ui {
             lines.push(Line::Text(text));
         }
         self.address = address.clone();
+        self.order = lines.clone();
         Reading {
             window: window.0 as isize,
             lines,
@@ -434,18 +503,10 @@ impl Ui {
     /// Whether the window says too little in words to be worked by them alone.
     /// The frame around it (close, minimize, an address bar) does not count.
     pub fn sparse(&self) -> bool {
-        let frame = [
-            "minimize",
-            "maximize",
-            "restore",
-            "close",
-            "address and search bar",
-            "",
-        ];
-        let controls = self
-            .controls
-            .values()
-            .filter(|c| !frame.contains(&squash(&c.name).as_str()));
+        let controls = self.controls.values().filter(|c| {
+            let name = squash(&c.name);
+            !name.is_empty() && name != "address and search bar" && !FRAME.contains(&name.as_str())
+        });
         !self.seen.is_empty() && controls.count() + self.texts < 3
     }
 
@@ -466,7 +527,11 @@ impl Ui {
 
     /// Describes the screen: in full the first time, then only what changed.
     pub fn view(&mut self, full: bool, find: Option<&str>) -> String {
-        let reading = self.read_window(find.is_some());
+        let mut reading = self.read_window(find.is_some());
+        // What replaced a long form may have come up above where it was scrolled to.
+        if self.sparse() && find.is_none() {
+            reading = self.read_window(true);
+        }
         let title = desktop::title(HWND(reading.window as *mut _));
         let mut header = format!("window: {title}\n");
         if let Some(host) = host(&reading.address) {
@@ -491,7 +556,7 @@ impl Ui {
                 Line::Control(_) => None,
             })
             .collect();
-        let whole = self.whole(&reading);
+        let (whole, mut listed) = self.whole(&reading);
         let mut said = whole.clone();
         if let Some(told) = self
             .told
@@ -502,6 +567,7 @@ impl Ui {
             // A page that was replaced is clearer told afresh.
             if changes.len() < whole.len() * 2 / 3 {
                 said = changes;
+                listed = controls.keys().copied().collect();
             }
         }
         if said == whole {
@@ -513,6 +579,12 @@ impl Ui {
                 .collect();
             header += &format!("other windows: {}\n", others.join(" | "));
         }
+        for id in listed {
+            self.aware.insert(mark(&self.controls[&id]));
+        }
+        for (question, _) in self.questions() {
+            self.aware.insert(mark_of("question", &question));
+        }
         self.told = Some(Told {
             window: reading.window,
             controls,
@@ -521,13 +593,15 @@ impl Ui {
         header + &said
     }
 
-    fn whole(&self, reading: &Reading) -> String {
+    /// The screen in full, and which controls that mentions.
+    fn whole(&self, reading: &Reading) -> (String, HashSet<u32>) {
         let tabs = reading
             .lines
             .iter()
             .filter(|l| matches!(l, Line::Control(id) if self.controls[id].kind == "tab"))
             .count();
         let mut lines: Vec<(bool, String)> = Vec::new();
+        let mut ids: Vec<Option<u32>> = Vec::new();
         let mut hidden = 0;
         let mut last_name = String::new();
         for line in &reading.lines {
@@ -535,9 +609,11 @@ impl Ui {
                 Line::Text(_) => true,
                 Line::Control(id) => self.controls[id].visible,
             };
+            let mut listed = None;
             let line = match line {
                 Line::Text(text) => format!("{:?}\n", clip(text, 400)),
                 Line::Control(id) => {
+                    listed = Some(*id);
                     let c = &self.controls[id];
                     // A long tab strip, and the little buttons that hang off a
                     // named row ("Pin X", "More options for X"), are noise.
@@ -557,25 +633,170 @@ impl Ui {
                 }
             };
             lines.push((in_sight, line));
+            ids.push(listed);
         }
-        let (mut out, left_out) = within(&lines, MAX_VIEW);
-        hidden += left_out;
+        let (mut out, kept) = within(&lines, MAX_VIEW);
+        hidden += kept.iter().filter(|k| !**k).count();
         if hidden > 0 {
             out += &format!("({hidden} more not listed; use see with find)\n");
+        }
+        let listed = ids.into_iter().zip(kept);
+        let listed = listed.filter(|(_, kept)| *kept).filter_map(|(id, _)| id);
+        (out, listed.collect())
+    }
+
+    // ------------------------------------------------------------ names
+
+    /// Questions asked in plain text, each with the buttons that answer it.
+    /// Nothing but their order on the page says that they belong together.
+    fn questions(&self) -> Vec<(String, Vec<u32>)> {
+        let mut out: Vec<(String, Vec<u32>)> = Vec::new();
+        let mut asking = false;
+        for line in &self.order {
+            match line {
+                Line::Text(text) => {
+                    out.push((squash(tail(text)), Vec::new()));
+                    asking = true;
+                }
+                Line::Control(id) => {
+                    let c = &self.controls[id];
+                    asking &= c.kind == "button" && !FRAME.contains(&squash(&c.name).as_str());
+                    if asking && let Some((_, answers)) = out.last_mut() {
+                        answers.push(*id);
+                    }
+                }
+            }
+        }
+        out.retain(|(_, answers)| (2..=8).contains(&answers.len()));
+        out
+    }
+
+    /// Finds what a name stands for in the latest reading. A name that fits two
+    /// things fits neither.
+    pub fn named(&self, name: &str) -> Named {
+        let name = squash(name);
+        let mut found: Vec<u32> = Vec::new();
+        for line in &self.order {
+            if let Line::Control(id) = line
+                && squash(&self.controls[id].name) == name
+            {
+                found.push(*id);
+            }
+        }
+        // A field is meant before a button or a link that shares its name.
+        let field = |id: &&u32| {
+            let c = &self.controls[id];
+            c.is_field() || c.kind == "group"
+        };
+        let fields: Vec<u32> = found.iter().filter(field).copied().collect();
+        if !fields.is_empty() {
+            found = fields;
+        }
+        match found[..] {
+            [only] => return Named::Control(only),
+            [] => {}
+            _ => return Named::Several,
+        }
+        let wanted = tail(&name);
+        let mut asked = self.questions();
+        asked.retain(|(q, _)| !wanted.is_empty() && q == wanted);
+        match asked.len() {
+            0 => Named::Nothing,
+            1 => Named::Question(asked.remove(0).1),
+            _ => Named::Several,
+        }
+    }
+
+    /// The name to call a control by next time, if one name is enough: its own,
+    /// or that of the question it answers.
+    pub fn lasting_name(&self, id: u32) -> Option<String> {
+        let own = &self.controls.get(&id)?.name;
+        if self.named(own) == Named::Control(id) {
+            return Some(own.clone());
+        }
+        let mut asked = self.questions().into_iter();
+        if let Some((question, _)) = asked.find(|(_, answers)| answers.contains(&id)) {
+            return matches!(self.named(&question), Named::Question(_)).then_some(question);
+        }
+        // One of the choices of a question that is a group.
+        let choice = &self.controls[&id];
+        let mut groups = self.controls.iter().filter(|(_, c)| {
+            matches!(choice.kind, "radio" | "checkbox")
+                && c.kind == "group"
+                && contains(&c.rect, &choice.rect)
+        });
+        let (group, control) = groups.next()?;
+        (groups.next().is_none() && self.named(&control.name) == Named::Control(*group))
+            .then(|| control.name.clone())
+    }
+
+    /// Whether this is a button that answers a question in plain text.
+    pub fn is_answer(&self, id: u32) -> bool {
+        self.questions()
+            .iter()
+            .any(|(question, answers)| question.ends_with(['?', '*']) && answers.contains(&id))
+    }
+
+    /// How far down the page a control or an answer is.
+    pub fn place_of(&self, id: u32) -> usize {
+        let mut order = self.order.iter();
+        order
+            .position(|l| matches!(l, Line::Control(i) if *i == id))
+            .unwrap_or(usize::MAX)
+    }
+
+    pub fn has_answered(&mut self, id: u32) {
+        self.answered.insert(id);
+        let mut asked = self.questions().into_iter();
+        if let Some((question, _)) = asked.find(|(_, answers)| answers.contains(&id)) {
+            self.aware.insert(mark_of("question", &question));
+        }
+    }
+
+    /// Questions on the page that the model has neither been told of nor
+    /// answered. They come with an answer to another, or with a new form.
+    pub fn surprises(&self) -> Vec<String> {
+        let answered: Vec<&Control> = self
+            .answered
+            .iter()
+            .filter_map(|id| self.controls.get(id))
+            .collect();
+        let mut out = Vec::new();
+        for line in &self.order {
+            let Line::Control(id) = line else { continue };
+            let c = &self.controls[id];
+            let size = (c.rect.right - c.rect.left).min(c.rect.bottom - c.rect.top);
+            let known = self.answered.contains(id)
+                || self.aware.contains(&mark(c))
+                // The choices of a question, or the parts of a date.
+                || answered.iter().any(|a| contains(&a.rect, &c.rect));
+            if c.is_field() && c.enabled && size > 2 && !known {
+                out.push(format!("[{id}] {}", c.describe(false)));
+            }
+        }
+        for (question, answers) in self.questions() {
+            let asks = question.ends_with(['?', '*']);
+            if asks && !self.aware.contains(&mark_of("question", &question)) {
+                out.push(format!("{question:?} {answers:?}"));
+            }
         }
         out
     }
 
-    fn matching(&self, reading: &Reading, query: &str) -> String {
+    fn matching(&mut self, reading: &Reading, query: &str) -> String {
         let query = query.to_lowercase();
         let mut out = String::new();
         for line in &reading.lines {
+            let about = line;
             let line = match line {
                 Line::Text(text) => format!("{text:?}\n"),
                 Line::Control(id) => format!("[{id}] {}\n", self.controls[id].describe(true)),
             };
             if line.to_lowercase().contains(&query) && out.len() + line.len() < MAX_VIEW {
                 out += &line;
+                if let Line::Control(id) = about {
+                    self.aware.insert(mark(&self.controls[id]));
+                }
             }
         }
         if out.is_empty() {
@@ -590,21 +811,18 @@ impl Ui {
         self.told = None;
     }
 
-    /// Whether some text or control name is on screen right now.
+    /// Whether some text or control name is on screen right now. If next to
+    /// nothing is, whether it is just out of sight.
     pub fn shows(&mut self, wanted: &str) -> bool {
         let wanted = squash(wanted);
-        let mut all = String::new();
-        for (_, c) in self.glance().1 {
-            if c.visible {
-                all += &c.name;
-                all.push(' ');
-                if c.kind != "document" && !c.password {
-                    all += &c.value;
-                    all.push(' ');
-                }
-            }
-        }
-        squash(&all).contains(&wanted)
+        let in_sight = self.glance().1;
+        let some = in_sight.iter().filter(|(_, c)| c.kind == "text").count();
+        words(&in_sight).contains(&wanted) || some < 4 && words(&self.gather().1).contains(&wanted)
+    }
+
+    /// Every word on the page, in sight or not.
+    pub fn all_words(&self) -> String {
+        words(&self.gather().1)
     }
 
     /// Waits until the words and controls hold still and nothing says it is
@@ -629,7 +847,7 @@ impl Ui {
                 .map(|(_, c)| mark(c))
                 .collect();
             let emptied = now.len() * 2 < self.seen.len() && now.is_subset(&self.seen);
-            busy |= emptied && start.elapsed() < Duration::from_secs(6);
+            busy |= emptied && start.elapsed() < Duration::from_secs(6) && !self.has_news();
             let now = hash.finish();
             if !busy && last == Some(now) {
                 return true;
@@ -638,6 +856,14 @@ impl Ui {
             sleep(Duration::from_millis(60));
         }
         false
+    }
+
+    /// Whether the page holds words that were not there before, in sight or not.
+    fn has_news(&self) -> bool {
+        let said = |c: &Control| c.kind == "text" && c.name.trim().len() > 12 && !says_busy(c);
+        let all = self.gather().1;
+        all.iter()
+            .any(|(_, c)| said(c) && !self.held.contains(&mark(c)))
     }
 
     // ------------------------------------------------------------ touching
@@ -677,9 +903,23 @@ impl Ui {
     /// Brings a control into view, waits for it to hold still, and proves that
     /// a click there would land on it. Returns the point.
     pub fn aim(&mut self, id: u32) -> std::result::Result<(i32, i32), String> {
-        let mut control = self.find_again(id)?;
+        let control = self.find_again(id)?;
+        self.aim_at(control, Some(id))
+    }
+
+    /// The same for a control that was never given a number, such as an option
+    /// of a list that has just opened.
+    pub fn aim_at(
+        &mut self,
+        mut control: Control,
+        id: Option<u32>,
+    ) -> std::result::Result<(i32, i32), String> {
+        let label = match id {
+            Some(id) => format!("[{id}] {:?}", control.name),
+            None => format!("{:?}", control.name),
+        };
         if !control.enabled {
-            return Err(format!("[{id}] {:?} is disabled", control.name));
+            return Err(format!("{label} is disabled"));
         }
         if !control.visible {
             scroll_to(&control);
@@ -690,7 +930,13 @@ impl Ui {
         let mut proofs = 0;
         let (x, y) = loop {
             sleep(Duration::from_millis(16));
-            let next = self.find_again(id)?;
+            let next = match id {
+                Some(id) => self.find_again(id)?,
+                None => unsafe { control.handle.BuildUpdatedCache(&self.cache) }
+                    .ok()
+                    .and_then(|e| read(&e))
+                    .ok_or_else(|| format!("{label} is gone"))?,
+            };
             let still = next.rect == control.rect && next.visible;
             control = next;
             let (x, y) = control.center();
@@ -713,10 +959,7 @@ impl Ui {
                 if still {
                     break (x, y);
                 }
-                return Err(format!(
-                    "[{id}] {:?} will not hold still or come into view",
-                    control.name
-                ));
+                return Err(format!("{label} will not hold still or come into view"));
             }
         };
         let under = unsafe {
@@ -725,11 +968,7 @@ impl Ui {
                 .and_then(|e| e.CurrentName())
         };
         let under = under.map(|n| text_of(&n)).unwrap_or_default();
-        Err(format!(
-            "[{id}] {:?} is covered by {:?}",
-            control.name,
-            clip(&under, 80)
-        ))
+        Err(format!("{label} is covered by {:?}", clip(&under, 80)))
     }
 
     /// The thing under the point must be the control, inside it, around it, or
@@ -814,13 +1053,66 @@ impl Ui {
         pieces.filter(|c| c.kind == "edit").collect()
     }
 
-    /// Options currently offered by any open list.
+    /// Whether a drop-down now wears this answer: as its value, in its name, or
+    /// written in the same box, as searching ones do beside an empty input.
+    pub fn wears(&self, control: &Control, answer: &str) -> bool {
+        let answer = squash(answer);
+        if value_now(control).is_some_and(|v| squash(&v) == answer) {
+            return true;
+        }
+        let now = unsafe { control.handle.BuildUpdatedCache(&self.cache) };
+        let Some(now) = now.ok().and_then(|e| read(&e)) else {
+            return false;
+        };
+        let name = squash(&now.name);
+        if name != squash(&control.name) && format!(" {name} ").contains(&format!(" {answer} ")) {
+            return true;
+        }
+        let r = now.rect;
+        self.glance().1.iter().any(|(_, c)| {
+            let beside = c.rect.left < r.right + 40 && c.rect.right > r.left - 40;
+            let level = c.rect.top < r.bottom && c.rect.bottom > r.top;
+            c.kind == "text" && beside && level && squash(&c.name) == answer
+        })
+    }
+
+    /// The number of a control found some other way.
+    pub fn id_of(&mut self, control: &Control) -> Option<u32> {
+        self.refresh();
+        let same = |c: &Control| unsafe {
+            c.name == control.name
+                && self
+                    .uia
+                    .CompareElements(&c.handle, &control.handle)
+                    .is_ok_and(|s| s.as_bool())
+        };
+        let mut all = self.controls.iter();
+        all.find(|(_, c)| same(c)).map(|(id, _)| *id)
+    }
+
+    /// The first edit box in front whose name begins like this. Reading a whole
+    /// file dialog means reading a whole folder.
+    pub fn box_named(&self, start: &str) -> Option<Control> {
+        unsafe {
+            let window = self.uia.ElementFromHandle(GetForegroundWindow()).ok()?;
+            let kind = number(UIA_EditControlTypeId.0);
+            let edits = self
+                .uia
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &kind)
+                .ok()?;
+            let all = self.fetch(&window, &edits).ok()?;
+            let mut all = all.into_iter().map(|(_, c)| c);
+            all.find(|c| c.name.starts_with(start))
+        }
+    }
+
+    /// Options currently offered by any open list, those scrolled out of its
+    /// sight included: half a list is worse than none.
     pub fn options(&self) -> Vec<Control> {
-        self.glance()
-            .1
-            .into_iter()
+        let (_, all) = self.gather_now(&self.items);
+        all.into_iter()
             .map(|(_, c)| c)
-            .filter(|c| c.kind == "item" && c.visible && !c.name.is_empty())
+            .filter(|c| c.kind == "item" && !c.name.is_empty() && (c.visible || c.on.is_some()))
             .collect()
     }
 }
@@ -853,6 +1145,22 @@ pub fn value_now(control: &Control) -> Option<String> {
             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .and_then(|p| p.CurrentValue())
             .map(|v| text_of(&v))
+            .ok()
+            .or_else(|| {
+                let bare = control.kind == "edit" && control.multiline;
+                bare.then(|| written_in(&control.handle)).flatten()
+            })
+    }
+}
+
+/// The text of a box that has text but no value.
+fn written_in(element: &IUIAutomationElement) -> Option<String> {
+    unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .and_then(|p| p.DocumentRange())
+            .and_then(|r| r.GetText(20_000))
+            .map(|t| text_of(&t).trim_end().to_string())
             .ok()
     }
 }
@@ -948,7 +1256,7 @@ fn ranges(ids: &[u32]) -> String {
 }
 
 /// `host:port` of a web address.
-fn host(address: &str) -> Option<String> {
+pub fn host(address: &str) -> Option<String> {
     let (scheme, rest) = address.split_once("://")?;
     let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
     (scheme.starts_with("http") && !host.is_empty()).then(|| host.to_lowercase())
@@ -1055,6 +1363,15 @@ fn read(element: &IUIAutomationElement) -> Option<Control> {
     if kind == "spinner" {
         kind = "edit";
     }
+    // A button that opens a list of answers is a drop-down in all but name.
+    if kind == "button" && aria_text.contains("haspopup=listbox") {
+        kind = "combobox";
+    }
+    // A bare rich text box says it is a group, of all things.
+    let bare = kind == "group" && aria("multiline");
+    if bare {
+        kind = "edit";
+    }
     let password = flag(element, UIA_IsPasswordPropertyId);
     let has_value = flag(element, UIA_IsValuePatternAvailablePropertyId);
     Some(Control {
@@ -1062,6 +1379,8 @@ fn read(element: &IUIAutomationElement) -> Option<Control> {
         name: string(element, UIA_NamePropertyId),
         value: if has_value && !password {
             string(element, UIA_ValueValuePropertyId)
+        } else if bare {
+            written_in(element).unwrap_or_default()
         } else {
             String::new()
         },
@@ -1072,6 +1391,7 @@ fn read(element: &IUIAutomationElement) -> Option<Control> {
         password,
         required: aria("required"),
         invalid: aria("invalid"),
+        multiline: aria("multiline"),
         closed_list: aria_text.contains("haspopup=menu") && aria_text.contains("setsize="),
         on: if selectable {
             Some(flag(element, UIA_SelectionItemIsSelectedPropertyId))
@@ -1095,14 +1415,15 @@ mod tests {
             .collect();
         lines.push((true, "\"the reply\"\n".into()));
         lines.push((false, "[501] button \"Submit\" (off screen)\n".into()));
-        let (out, left_out) = within(&lines, 400);
+        let count = |kept: Vec<bool>| kept.iter().filter(|k| !**k).count();
+        let (out, kept) = within(&lines, 400);
         assert!(
             out.len() <= 400 && out.contains("the reply") && out.contains("Submit"),
             "{out}"
         );
-        assert_eq!(out.lines().count() + left_out, lines.len());
+        assert_eq!(out.lines().count() + count(kept), lines.len());
         // With room for all, nothing changes.
-        assert_eq!(within(&lines, 100_000).1, 0);
+        assert_eq!(count(within(&lines, 100_000).1), 0);
     }
 
     #[test]
@@ -1119,6 +1440,22 @@ mod tests {
         assert_eq!(host("https://good.com@evil.com/"), Some("evil.com".into()));
         assert_eq!(host("file:///c:/x.html"), None);
         assert_eq!(host("Untitled"), None);
+    }
+
+    #[test]
+    fn a_question_is_the_last_thing_said_before_its_answers() {
+        for (text, asked) in [
+            (
+                "ada.pdf attached. Are you authorized?",
+                "Are you authorized?",
+            ),
+            ("Are you authorized? *", "Are you authorized? *"),
+            ("One? Two?", "Two?"),
+            ("Plain", "Plain"),
+            ("", ""),
+        ] {
+            assert_eq!(tail(text), asked);
+        }
     }
 
     #[test]

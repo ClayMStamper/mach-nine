@@ -648,3 +648,245 @@ fn a_program_that_arrives_between_two_turns_gets_no_input() {
         );
     }
 }
+
+// ---------------------------------------------------------------- forms as real sites build them
+
+const JOIN: &str = "Join us: Gameplay Engineer";
+
+fn at_modern(query: &str) -> (Site, Browser, Tools) {
+    let site = Site::start();
+    let allowed = format!("127.0.0.1:{} | click | submit application\n", site.port);
+    let mut tools = Tools::start(&allowed);
+    let browser = Browser::open(&site.url(&format!("/careers/7{query}")));
+    while tools.act(json!([{"do": "focus", "text": JOIN}])).failed {}
+    let ready = tools.act(json!([{"do": "wait", "text": "First Name"}]));
+    assert!(!ready.failed, "{}", ready.text);
+    (site, browser, tools)
+}
+
+fn modern_expected() -> Value {
+    json!({"first": "Ada", "last": "Practice", "email": "ada@example.test", "resume": "ada-resume.pdf",
+        "country": "United States", "region": "Texas", "authorized": "Yes", "sponsor": "No",
+        "tools": ["Unreal Engine", "Godot"], "why": "I like fast, careful tools.",
+        "more": "First line\nSecond line", "gender": "Decline To Self Identify", "updates": false})
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_form_of_the_modern_kind_is_filled_by_number() {
+    let (site, _browser, mut tools) = at_modern("");
+    let view = tools.see().text;
+    println!("{view}");
+    let id = |label: &str| id_of(&view, label);
+    let r = tools.act(json!([{"do": "fill", "fields": {
+        id("\"First Name"): "Ada", id("\"Last Name"): "Practice", id("\"Email"): "ada@example.test",
+        id("button \"Attach"): resume(&tools.home), id("\"Country\""): "United States",
+        id("group \"Which engines"): ["Unreal Engine", "Godot"],
+        id("\"Why this team"): "I like fast, careful tools.",
+        id("\"Anything else"): "First line\nSecond line",
+        id("\"Gender\""): "Decline To Self Identify", id("checkbox \"Email me"): false}}]));
+    println!("filled in {:?}\n{}", r.took, r.text);
+    assert!(!r.failed, "{}", r.text);
+    assert!(
+        r.text.contains("\"State"),
+        "the new question is told: {}",
+        r.text
+    );
+    let state = id_of(&r.text, "\"State");
+    let yes: u32 = id("button \"Yes\"").parse().unwrap();
+    let no: u32 = view
+        .lines()
+        .filter(|l| l.contains("button \"No\""))
+        .nth(1)
+        .map(|l| id_of(l, "button"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let r = tools.act(json!([{"do": "fill", "fields": {state: "Texas"}}, {"do": "click", "el": yes}, {"do": "click", "el": no}]));
+    assert!(!r.failed, "{}", r.text);
+    let sent = press(&mut tools, "Submit Application");
+    assert!(
+        !sent.failed && sent.text.contains("Thank you for applying"),
+        "{}",
+        sent.text
+    );
+    assert_eq!(site.received().len(), 1);
+    assert_eq!(site.received()[0].1, modern_expected());
+}
+
+/// Everything the modern form asks, by name, as a path would have it.
+fn modern_by_name(tools: &Tools) -> Value {
+    json!({"First Name": "Ada", "Last Name": "Practice", "Email": "ada@example.test",
+        "Resume/CV": resume(&tools.home), "Country": "United States", "State Select One": "Texas",
+        "Are you legally authorized to work in the United States?": "Yes",
+        "Will you now or in the future require sponsorship?": "No",
+        "Which engines have you shipped with?": ["Unreal Engine", "Godot"],
+        "Why this team?": "I like fast, careful tools.", "Anything else?": "First line\nSecond line",
+        "Gender": "Decline To Self Identify", "Email me about other openings": false})
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_whole_form_goes_through_by_name_in_one_breath_and_leaves_a_path() {
+    let (site, _browser, mut tools) = at_modern("");
+    let fields = modern_by_name(&tools);
+    let r = tools.act(json!([{"do": "fill", "fields": fields},
+        {"do": "click", "el": "Submit Application"}, {"do": "wait"},
+        {"do": "finish", "status": "done", "text": "Thank you for applying"}]));
+    println!("in {:?}: {}", r.took, r.text);
+    assert!(!r.failed, "{}", r.text);
+    assert_eq!(site.received().len(), 1);
+    assert_eq!(site.received()[0].1, modern_expected());
+    let path = tools
+        .home
+        .join(format!("paths/127.0.0.1_{}.txt", site.port));
+    let path = std::fs::read_to_string(path).unwrap();
+    println!("{path}");
+    for name in [
+        "\"First Name\"",
+        "\"State Select One\"",
+        "sponsorship?\"",
+        "\"Resume/CV\"",
+        "click \"Submit Application\"",
+        "proof \"Thank you for applying\"",
+    ] {
+        assert!(path.contains(name), "{name} in {path}");
+    }
+    for answer in ["Ada", "ada@", "Texas", "resume.pdf", "Decline", "careful"] {
+        assert!(!path.contains(answer), "an answer was written down: {path}");
+    }
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_question_that_was_never_seen_stops_the_sending() {
+    // One that an answer brought up.
+    let (site, _browser, mut tools) = at_modern("");
+    let mut fields = modern_by_name(&tools);
+    fields.as_object_mut().unwrap().remove("State Select One");
+    let r = tools.act(
+        json!([{"do": "fill", "fields": fields}, {"do": "click", "el": "Submit Application"}]),
+    );
+    assert!(
+        r.failed && r.text.contains("have not seen") && r.text.contains("State Select One"),
+        "{}",
+        r.text
+    );
+    assert!(site.received().is_empty());
+    // Now it has been shown, and it is the model's to answer.
+    let r = tools.act(
+        json!([{"do": "fill", "fields": {"State Select One": "Texas"}},
+        {"do": "click", "el": "Submit Application"}, {"do": "wait", "text": "Thank you"}]),
+    );
+    assert!(!r.failed && site.received().len() == 1, "{}", r.text);
+    drop((site, _browser, tools));
+
+    // One on a page the model sped through.
+    let (site, _browser, mut tools) = at("", true);
+    first_page(&mut tools);
+    let resume = resume(&tools.home);
+    let r = tools.act(json!([
+        {"do": "fill", "fields": {"Full name": "Ada Practice", "Email": "ada@example.test", "Phone": "5125550147",
+            "Location": "Austin, Texas", "Country": "United States", "LinkedIn URL": "https://example.test/ada"}},
+        {"do": "click", "el": "Next"}, {"do": "wait"},
+        {"do": "fill", "fields": {"Are you authorized to work in the United States?": "Yes",
+            "Will you need visa sponsorship?": "No", "Earliest start date": "2027-02-01",
+            "Why do you want to work here?": "I like fast, careful tools.",
+            "I confirm this information is accurate": true}},
+        {"do": "click", "el": "Submit application"}]));
+    assert!(
+        r.failed && r.text.contains("have not seen") && r.text.contains("Years of experience"),
+        "{resume} {}",
+        r.text
+    );
+    let reason = r.text.lines().next().unwrap();
+    assert!(
+        !reason.contains("Month") && !reason.contains("radio"),
+        "answered already: {}",
+        r.text
+    );
+    assert!(site.received().is_empty());
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn words_that_were_there_all_along_prove_nothing() {
+    let (site, _browser, mut tools) = at_modern("?plain");
+    let mut fields = modern_by_name(&tools);
+    fields.as_object_mut().unwrap().remove("State Select One");
+    let r = tools.act(json!([{"do": "fill", "fields": fields},
+        {"do": "click", "el": "Submit Application"},
+        {"do": "finish", "status": "done", "text": "Practice Studio"}]));
+    assert!(r.failed && r.text.contains("proves nothing"), "{}", r.text);
+    let r =
+        tools.act(json!([{"do": "finish", "status": "done", "text": "Thank you for applying"}]));
+    assert!(!r.failed && site.received().len() == 1, "{}", r.text);
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_page_is_opened_and_read_before_the_first_turn() {
+    let site = Site::start();
+    let browser = Browser::open(&site.url("/elsewhere"));
+    let tools = Tools::start("");
+    std::thread::sleep(Duration::from_secs(2));
+    std::fs::write(tools.home.join("browser.txt"), browser.settings()).unwrap();
+    for (path, wanted) in [
+        ("/careers/7", "First Name"),
+        ("/apply/8?load=1500", "Full name"),
+        ("/careers/9", "Engine Programmer"),
+    ] {
+        let start = Instant::now();
+        std::fs::write(tools.home.join("open.part"), site.url(path)).unwrap();
+        std::fs::rename(tools.home.join("open.part"), tools.home.join("open")).unwrap();
+        let opened = tools.home.join("opened");
+        while !opened.exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "{path} was never read"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let view = std::fs::read_to_string(&opened).unwrap();
+        println!("{path} read in {:?}", start.elapsed());
+        assert!(view.contains(wanted), "{path}: {view}");
+        std::fs::remove_file(opened).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_list_is_read_past_its_edge() {
+    let (_site, _browser, mut tools) = at("long", true);
+    first_page(&mut tools);
+    let mut choose = |name: &str| tools.act(json!([{"do": "fill", "fields": {"Country": name}}]));
+    for name in ["United States", "Land 007", "Land 189", "Canada"] {
+        let r = choose(name);
+        println!("{name} in {:?}", r.took);
+        assert!(
+            !r.failed && r.text.contains(&format!("={name:?}")),
+            "{name}: {}",
+            r.text
+        );
+    }
+    let r = choose("United Arab Emirates");
+    assert!(
+        r.failed && r.text.contains("United States") && r.text.contains("more"),
+        "{}",
+        r.text
+    );
+    drop((_site, _browser, tools));
+
+    // A drop-down at the bottom of a frame, with room to show one option of four.
+    let (_site, _browser, mut tools) = at_modern("?plain");
+    let r = tools.act(json!([{"do": "fill", "fields": {"Gender": "Decline to say"}}]));
+    for option in ["Male", "Female", "Non-binary", "Decline To Self Identify"] {
+        assert!(
+            r.failed && r.text.lines().next().unwrap().contains(option),
+            "{}",
+            r.text
+        );
+    }
+    let r = tools.act(json!([{"do": "fill", "fields": {"Gender": "Decline To Self Identify"}}]));
+    assert!(!r.failed, "{}", r.text);
+}
