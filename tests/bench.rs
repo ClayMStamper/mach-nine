@@ -3,6 +3,8 @@
 //!     cargo test --release --test bench -- --ignored --nocapture
 //!
 //! Appends one line per run to `tests/bench.tsv`. MACH9_EXE picks another build.
+//! With three runs or more, the median must stay within a fifth of the best label
+//! on record, so a change that makes it slower does not pass unnoticed.
 
 mod common;
 use common::*;
@@ -22,6 +24,8 @@ fn apply_for_a_job() {
         .unwrap_or(1);
     let extra = std::env::var("MACH9_ARGS").unwrap_or_default();
     let mut exact = 0;
+    let best = best_so_far(&extra);
+    let mut times = Vec::new();
     for run in 1..=runs {
         let site = Site::start();
         let home = std::env::temp_dir().join(format!("mach9-bench-{}", site.port));
@@ -74,6 +78,7 @@ fn apply_for_a_job() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let seconds = start.elapsed().as_secs_f32();
+        times.push(seconds);
         let text = reader.join().unwrap();
         let want = json!({"name": "Ada Practice", "email": "ada@example.test", "phone": "(512) 555-0147",
             "city": "Austin, Texas", "country": "United States", "resume": "ada-resume.pdf",
@@ -105,6 +110,35 @@ fn apply_for_a_job() {
         exact, runs,
         "every run must submit exactly the right application, once"
     );
+    let now = median(times);
+    println!("median {now:.1}s, best on record {best:?}");
+    if runs >= 3
+        && let Some(best) = best
+    {
+        assert!(now <= best * 1.2, "slower: {now:.1}s against {best:.1}s");
+    }
+}
+
+fn median(mut times: Vec<f32>) -> f32 {
+    times.sort_by(f32::total_cmp);
+    times[times.len() / 2]
+}
+
+/// The lowest median of any label with three exact runs and the same options.
+fn best_so_far(extra: &str) -> Option<f32> {
+    let log = std::fs::read_to_string("tests/bench.tsv").unwrap_or_default();
+    let mut labels: std::collections::HashMap<&str, Vec<f32>> = Default::default();
+    for line in log.lines() {
+        let cells: Vec<&str> = line.split('\t').collect();
+        if let [label, options, "true", seconds, ..] = cells[..]
+            && options == extra
+            && let Ok(seconds) = seconds.parse()
+        {
+            labels.entry(label).or_default().push(seconds);
+        }
+    }
+    let medians = labels.into_values().filter(|t| t.len() >= 3).map(median);
+    medians.min_by(f32::total_cmp)
 }
 
 #[test]

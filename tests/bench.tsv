@@ -19,3 +19,18 @@ fast	--fast	true	29.0	28.9    28.9s · 7 turns · 33.5k tokens · 13.4s acting
 fast	--fast	false	16.7	16.6    16.6s · 4 turns · 17.4k tokens · 7.3s acting
 fast	--fast	true	20.2	20.1    20.1s · 6 turns · 25.0k tokens · 8.7s acting
 fast	--fast	true	22.9	22.9    22.9s · 7 turns · 32.1k tokens · 9.2s acting
+v0.2f		true	11.3	11.2    11.2s · 4 turns · 11.9k tokens · 4.3s acting
+v0.2f		true	12.0	12.0    12.0s · 4 turns · 11.9k tokens · 4.3s acting
+v0.2f		true	12.2	12.1    12.1s · 4 turns · 10.6k tokens · 4.4s acting
+v0.2f		true	10.9	10.9    10.8s · 4 turns · 10.5k tokens · 4.3s acting
+v0.2f		true	11.3	11.2    11.2s · 4 turns · 11.9k tokens · 4.3s acting
+v0.2f		true	15.3	15.2    15.2s · 4 turns · 11.9k tokens · 4.4s acting
+v0.2f		true	12.3	12.3    12.2s · 4 turns · 11.9k tokens · 4.4s acting
+v0.2f		true	11.6	11.5    11.5s · 4 turns · 11.9k tokens · 4.3s acting
+v0.2f		true	16.8	16.7    16.7s · 4 turns · 11.9k tokens · 4.4s acting
+v0.2f		true	11.4	11.3    11.3s · 4 turns · 11.9k tokens · 4.4s acting
+v0.2f		true	25.7	25.6    25.6s · 4 turns · 11.9k tokens · 4.3s acting
+v0.2f		true	12.2	12.1    12.1s · 4 turns · 12.0k tokens · 4.4s acting
+v0.2f		true	31.0	30.9    30.9s · 4 turns · 11.9k tokens · 4.4s acting
+v0.2f		true	11.4	11.3    11.3s · 4 turns · 11.9k tokens · 4.4s acting
+v0.2f		true	11.9	11.8    11.8s · 4 turns · 12.0k tokens · 4.3s acting

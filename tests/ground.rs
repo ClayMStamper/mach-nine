@@ -436,11 +436,31 @@ fn nothing_is_typed_into_a_window_that_jumps_in_front() {
         .parse::<u32>()
         .unwrap();
     // Another program arrives while the pilot waits between two steps.
+    let _ = std::process::Command::new("cmd")
+        .args(["/c", "start", "calculator:"])
+        .status();
+    std::thread::sleep(Duration::from_secs(2));
+    while tools.act(json!([{"do": "focus", "text": WINDOW}])).failed {}
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(400));
-        let _ = std::process::Command::new("cmd")
-            .args(["/c", "start", "calculator:"])
-            .status();
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
+        use windows::core::w;
+        std::thread::sleep(Duration::from_millis(600));
+        unsafe {
+            // Windows only lets whoever gave input last take the front.
+            let nudge = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dwFlags: MOUSEEVENTF_MOVE,
+                        ..Default::default()
+                    },
+                },
+            };
+            SendInput(&[nudge], size_of::<INPUT>() as i32);
+            let calculator = FindWindowW(None, w!("Calculator")).unwrap();
+            let _ = SetForegroundWindow(calculator);
+        }
     });
     let r = tools.act(
         json!([{"do": "click", "el": id}, {"do": "wait", "text": "Display is", "ms": 8000}, {"do": "key", "text": "9"}]),
@@ -486,8 +506,105 @@ fn pixels_alone_can_be_waited_for() {
         if hasty > 0 || slowest > Duration::from_millis(most) {
             early.push(query);
         }
+        // Waking a window that is not asleep leaves it as it was, in front.
+        let r = tools.act(json!([{"do": "wait", "text": "never appears", "ms": 1600}]));
+        assert!(r.failed && !r.text.contains("other windows"), "{}", r.text);
         let same = tools.act(json!([{"do": "wait", "ms": 50}]));
         println!("   unchanged screen: {} pictures sent", same.images);
     }
     assert!(early.is_empty(), "{early:?}");
+}
+
+/// Answers Mach Nine's own question the way a person would, by its button.
+fn answer_with(button: usize) -> std::thread::JoinHandle<bool> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_USER};
+    use windows::core::w;
+    const TDM_CLICK_BUTTON: u32 = WM_USER + 102;
+    std::thread::spawn(move || {
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(30));
+            if let Ok(dialog) = unsafe { FindWindowW(w!("#32770"), w!("Mach Nine")) } {
+                std::thread::sleep(Duration::from_millis(200));
+                return unsafe {
+                    PostMessageW(Some(dialog), TDM_CLICK_BUTTON, WPARAM(button), LPARAM(0))
+                }
+                .is_ok();
+            }
+        }
+        false
+    })
+}
+
+/// 101 is once, 102 is always, 2 is no. Returns whether the site got it, and
+/// what was written down for next time.
+fn submit_answering(button: usize) -> (Reply, usize, String) {
+    let (site, _browser, mut tools) = at("", false);
+    let fields = first_page(&mut tools);
+    assert!(!tools.act(json!([{"do": "fill", "fields": fields}])).failed);
+    press(&mut tools, "Next");
+    let fields = second_page(&mut tools);
+    assert!(!tools.act(json!([{"do": "fill", "fields": fields}])).failed);
+    let person = answer_with(button);
+    let sent = press(&mut tools, "Submit application");
+    assert!(person.join().unwrap(), "no question was asked");
+    std::thread::sleep(Duration::from_millis(1200));
+    let allowed = std::fs::read_to_string(tools.home.join("allowed.txt")).unwrap();
+    let port = site.port.to_string();
+    (sent, site.received().len(), allowed.replace(&port, "PORT"))
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_yes_a_no_and_an_always_are_each_kept_to() {
+    let (sent, received, allowed) = submit_answering(2);
+    assert!(
+        sent.failed && sent.text.contains("said no"),
+        "{}",
+        sent.text
+    );
+    assert_eq!((received, allowed.trim()), (0, ""));
+
+    let (sent, received, allowed) = submit_answering(101);
+    assert!(!sent.failed, "{}", sent.text);
+    assert_eq!((received, allowed.trim()), (1, ""), "once is not always");
+
+    let (sent, received, allowed) = submit_answering(102);
+    assert!(!sent.failed, "{}", sent.text);
+    assert_eq!(
+        (received, allowed.trim()),
+        (1, "127.0.0.1:PORT | click | submit application")
+    );
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_reply_is_waited_for_until_it_is_finished() {
+    let site = Site::start();
+    let mut tools = Tools::start(&format!("127.0.0.1:{} | click | send message\n", site.port));
+    let _browser = Browser::open(&site.url("/chat"));
+    while tools
+        .act(json!([{"do": "focus", "text": "Practice chat"}]))
+        .failed
+    {}
+    assert!(
+        !tools
+            .act(json!([{"do": "wait", "text": "Send message"}]))
+            .failed
+    );
+    let view = tools.see().text;
+    let r = tools.act(json!([
+        {"do": "fill", "fields": {id_of(&view, "\"Message\""): "resume"}},
+        {"do": "click", "el": id_of(&view, "\"Send message\"").parse::<u32>().unwrap()},
+        {"do": "wait", "text": "Stop response"},
+        {"do": "wait", "text": "Stop response", "gone": true, "ms": 60000}
+    ]));
+    assert!(
+        !r.failed && r.text.contains("All of the queued work is now finished"),
+        "{}",
+        r.text
+    );
+    assert_eq!(site.received().len(), 1, "sent once");
+    // The reply itself takes about 3.5 s; a small page is not a blank one.
+    assert!(r.took < Duration::from_secs(8), "{:?}", r.took);
 }

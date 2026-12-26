@@ -219,6 +219,8 @@ pub struct Ui {
     told: Option<Told>,
     /// Marks of everything visible at the last reading.
     seen: HashSet<u64>,
+    /// How many pieces of text were in sight, besides the title.
+    texts: usize,
     pub address: String,
 }
 
@@ -274,6 +276,7 @@ impl Ui {
                 known: HashMap::new(),
                 told: None,
                 seen: HashSet::new(),
+                texts: 0,
                 address: String::new(),
             })
         }
@@ -359,6 +362,12 @@ impl Ui {
             .filter(|(_, c)| c.visible)
             .map(|(_, c)| mark(c))
             .collect();
+        let title = squash(&desktop::title(window));
+        self.texts = found
+            .iter()
+            .filter(|(_, c)| c.visible && c.kind == "text" && !squash(&c.name).is_empty())
+            .filter(|(_, c)| !title.contains(&squash(&c.name)))
+            .count();
         for (key, control) in found {
             if control.kind == "document" {
                 if address.is_empty() && control.value.contains("://") {
@@ -433,13 +442,11 @@ impl Ui {
             "address and search bar",
             "",
         ];
-        !self.seen.is_empty()
-            && self
-                .controls
-                .values()
-                .filter(|c| !frame.contains(&squash(&c.name).as_str()))
-                .count()
-                < 3
+        let controls = self
+            .controls
+            .values()
+            .filter(|c| !frame.contains(&squash(&c.name).as_str()));
+        !self.seen.is_empty() && controls.count() + self.texts < 3
     }
 
     /// Refreshes the controls without telling the model anything.

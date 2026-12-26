@@ -13,6 +13,7 @@ use crate::desktop;
 const W: usize = 160;
 const H: usize = 90;
 const FRAMES: usize = 8;
+const STILL: Duration = Duration::from_secs(3);
 const STEP: Duration = Duration::from_millis(45);
 
 /// Channels in, channels out, kernel size. Every layer halves the picture.
@@ -124,9 +125,20 @@ pub fn wait_until_done(before: &[f32], most: Duration) {
     let start = Instant::now();
     let mut frames = VecDeque::new();
     let mut done = 0;
+    let mut moved = Instant::now();
     while start.elapsed() < most {
         let tick = Instant::now();
         frames.push_back(look());
+        // Waiting shows itself by moving. Whatever this looks like, a picture
+        // that has been still this long is not going anywhere.
+        if let [.., a, b] = frames.make_contiguous()
+            && a.iter().zip(b.iter()).any(|(a, b)| (a - b).abs() > 0.03)
+        {
+            moved = Instant::now();
+        }
+        if moved.elapsed() > STILL {
+            return;
+        }
         if frames.len() > FRAMES {
             frames.pop_front();
         }

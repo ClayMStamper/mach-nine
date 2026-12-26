@@ -457,6 +457,7 @@ impl Server {
         }
         let start = Instant::now();
         let mut away: Option<Instant> = None;
+        let mut woken = false;
         while start.elapsed() < most {
             if self.stopped() {
                 return Err(TAKEN_OVER.into());
@@ -465,6 +466,15 @@ impl Server {
             let there = self.ui.shows(text);
             if there && !gone {
                 return Ok(());
+            }
+            // A new browser window sometimes draws nothing until it is
+            // brought to the front a second time.
+            if !there && !gone && !woken && start.elapsed() > ms(1200) {
+                woken = true;
+                self.ui.refresh();
+                if self.ui.sparse() {
+                    trace::time("wake", desktop::wake);
+                }
             }
             // Something about to appear is not the same as something finished.
             away = if there { None } else { away.or(Some(look)) };
