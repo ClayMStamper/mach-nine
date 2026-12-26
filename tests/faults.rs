@@ -413,8 +413,8 @@ fn a_window_run_as_administrator_gives_way() {
     println!("{} held the front {held} of 4 times", above.title);
 }
 
-/// Windows does not always let a program bring a window to the front. A click on
-/// its title bar does, and must press nothing on the way.
+/// Windows does not always let a program bring a window to the front. One that has
+/// just begun may.
 #[test]
 #[ignore = "drives the desktop"]
 fn a_window_comes_forward_even_if_windows_refuses() {

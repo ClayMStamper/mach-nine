@@ -16,7 +16,7 @@ in version 0.4, and that 0.5 fixes. Tests are in `src/` unless a file is named.
 | A window arrives in the middle of a long text. **Found** | Typing stops within 16 characters, and says how far it got | `faults`: a_window_that_arrives_in_the_middle_of_a_text |
 | Calculator, Settings and other Store apps all look like one program. **Found** | Each is told by the app inside the frame, for guards and permissions alike | `roam`: any_tab_of_any_window |
 | A window that was just minimized still counts as in front. **Found** | It is restored before it is used | `roam`: a_window_put_away |
-| A program run as administrator is in front and will not give way. **Found** | The wanted window is minimized and restored, up to four times, and the log says what Windows answered | `faults`: a_window_run_as_administrator, if one is open; it says so if not |
+| Windows refuses to bring a window to the front, most often when a program run as administrator is there. **Found** | A new process does it, which Windows allows once; failing that, the window is minimized and restored | `faults`: a_window_comes_forward_even_if, and a_window_run_as_administrator if one is open |
 | "[7]" or "1" is taken for part of some title. **Found** | Too vague: only a whole title or a whole word will do | the_window_that_is_meant |
 | "page 1" also fits "page 10" | Whole titles and whole words come first | the_window_that_is_meant, a_title_always_finds_itself |
 | The page moves, redraws, or is covered as it is clicked | Aims again; refuses if covered | `ground`: a_button_that_moves, a_banner_in_the_way, a_control_from_a_page_that_is_gone |

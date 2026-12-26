@@ -1,6 +1,7 @@
 //! The Windows desktop: pixels, input and windows.
 
 use std::cell::Cell;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::thread::sleep;
@@ -207,49 +208,28 @@ pub fn activate(window: HWND) -> bool {
     }
 }
 
-/// Clicks where a window says that it is only its title bar, which does nothing
-/// but bring it to the front. It is put on top first, or something else might be hit.
-fn click_title_bar(window: HWND) -> bool {
-    let mut at = RECT::default();
-    let stay = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-    unsafe {
-        let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, stay);
-        let _ = SetWindowPos(window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, stay);
-        let _ = GetWindowRect(window, &mut at);
-    }
-    let is_title = |x: i32, y: i32| unsafe {
-        if GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) != window {
-            return false;
-        }
-        let place = LPARAM(((y as isize & 0xffff) << 16) | (x as isize & 0xffff));
-        let mut answer = 0;
-        let how = SMTO_ABORTIFHUNG;
-        SendMessageTimeoutW(
-            window,
-            WM_NCHITTEST,
-            WPARAM(0),
-            place,
-            how,
-            100,
-            Some(&mut answer),
-        );
-        answer == HTCAPTION as usize
+/// Has a new process bring a window to the front. Windows drops our input while a
+/// program run as administrator is in front, and then refuses us; but it lets
+/// every process that has just begun do this once.
+fn send_someone_new(window: HWND) {
+    let Ok(program) = std::env::current_exe() else {
+        return;
     };
-    for down in [6, 12, 20, 30] {
-        for part in 1..16 {
-            let (x, y) = (at.left + (at.right - at.left) * part / 16, at.top + down);
-            if is_title(x, y) {
-                place(x, y);
-                sleep(Duration::from_millis(10));
-                // It must still be there when the button goes down.
-                if is_title(x, y) {
-                    click(false, 1);
-                    return true;
-                }
-            }
-        }
+    let _ = std::process::Command::new(program)
+        .args(["raise", &(window.0 as isize).to_string()])
+        .env_remove("MACH9_REFUSED")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null()) // ours carries the protocol
+        .stderr(std::process::Stdio::null())
+        .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+        .status();
+}
+
+/// What that process does.
+pub fn raise(window: &str) {
+    if let Ok(window) = window.parse::<isize>() {
+        activate(HWND(window as *mut _));
     }
-    false
 }
 
 /// Launches an app, file or address the way the Run box would, then waits for it.
@@ -438,13 +418,14 @@ pub fn bring(window: HWND) -> bool {
         }
         let allowed = activate(window);
         sleep(Duration::from_millis(20));
-        // With a program run as administrator in front, Windows may refuse us for as
-        // long as it stays there. But whoever clicks a window gets it, and one that
-        // is being restored often takes the front too.
+        // Refused. One that is being restored often takes the front too, but that
+        // can be seen, so it comes second.
         if start.elapsed() > Duration::from_millis(100 + 500 * around) {
             around += 1;
-            let clicked = around % 2 == 1 && click_title_bar(window);
-            if !clicked {
+            let helped = around % 2 == 1;
+            if helped {
+                send_someone_new(window);
+            } else {
                 let zoomed = unsafe { IsZoomed(window) }.as_bool();
                 unsafe {
                     let _ = ShowWindow(window, SW_MINIMIZE);
@@ -453,7 +434,7 @@ pub fn bring(window: HWND) -> bool {
             }
             crate::trace::event(
                 "brought the long way",
-                serde_json::json!({"allowed": allowed, "clicked": clicked, "try": around}),
+                serde_json::json!({"allowed": allowed, "helped": helped, "try": around}),
             );
             // Restoring is animated, and asking again at once would undo it.
             let asked = Instant::now();

@@ -382,7 +382,10 @@ already done. That is a bad trade next to "never press Submit twice".
   read back wrong from a kept path. It took a million cases to come up, and about a minute
   to get there.
 - **An installer waiting for an answer** stopped 17 tests at once: it ran as
-  administrator, stood in front, and would not give way. No list of failures had it.
+  administrator, stood in front, and Windows would not let anything past it. No list of
+  failures had it. Clicking the title bar worked when the refusal was simulated and
+  never when it was real: input was being dropped as well. Counting six ways against the
+  real thing gave the answer, a new process, which Windows lets through once.
 - **Going to a tab** took 1.6 s, one window after another; asked all at once, with what
   was found remembered, 0.07 s.
 - **One breath got longer.** Six codes from six places: the model now asks for all
