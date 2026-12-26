@@ -1017,14 +1017,14 @@ fn string(element: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> String {
 
 fn integer(element: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> i32 {
     property(element, id, |vt, v| {
-        (vt == VT_I4).then(|| unsafe { v.lVal })
+        (vt == VT_I4).then_some(unsafe { v.lVal })
     })
     .unwrap_or_default()
 }
 
 fn flag(element: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> bool {
     property(element, id, |vt, v| {
-        (vt == VT_BOOL).then(|| unsafe { v.boolVal.0 != 0 })
+        (vt == VT_BOOL).then_some(unsafe { v.boolVal.0 != 0 })
     })
     .unwrap_or_default()
 }

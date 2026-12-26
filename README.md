@@ -22,18 +22,51 @@ cargo install --git https://github.com/ClayMStamper/mach-nine
 ```powershell
 mach9                                   # prompt
 mach9 "open calc and work out 47 * 89"  # one task, then exit
-mach9 --fast                            # Claude Haiku 5.5, for simple things
+mach9 --each jobs.txt "Apply for {}"    # once per line, each with a fresh start
+mach9 --repeat 20 "Do the next job in the list"
+mach9 remember "My resume is D:\me\resume.pdf"
 ```
 
 | Option | Effect |
 | --- | --- |
-| `--fast` | Claude Haiku 5.5 instead of the default, Claude Sonnet 5.6 |
+| `--each <file>` | Do the task once per line of a file. `{}` stands for the line |
+| `--repeat <n>` | Do the task again and again, until nothing is left or `n` times |
+| `--fast` | Claude Haiku 5.5 instead of Claude Sonnet 5.6. Quicker turns, but it needs more of them: slower on forms |
 | `--model <id>` | Any model the CLI accepts |
-| `--mouse-ms <n>` | Cursor glide time. `0` jumps, `500` is easy to follow. Default 60 |
+| `--mouse-ms <n>` | Cursor glide time. `500` is easy to follow. Default 0, which jumps |
 | `--voice` | The hotkey also starts Windows voice typing (Win+H) |
 | `--stay` | Do not minimize the terminal while working |
 
+Run it from an ordinary terminal, not one opened as administrator.
+
 Set `MACH9_CLAUDE` if `claude.exe` is not on your `PATH`.
+
+## Loops
+
+Each item starts with an empty conversation, so the hundredth costs what the
+first did. Outcomes go into a ledger next to your list (`jobs.ledger.tsv`) as they
+happen. Run the same command again to pick up where it stopped:
+
+- finished items are skipped,
+- failed ones are tried again,
+- one that was under way when a run died is **left for you to check**, because it
+  may have gone through.
+
+An item only counts as done when the proof is on screen, such as "Application
+received". The loop stops after three failures in a row.
+
+## What it remembers
+
+Plain text in `~/.mach9`, yours to read and edit:
+
+| File | Holds |
+| --- | --- |
+| `*.md` | What you want it to know: `rules.md` from `remember`, and any file you add, such as your details |
+| `allowed.txt` | What you chose "Always allow this" for: one act, on one site or in one app |
+| `runs.tsv` | Time, turns and tokens of every run |
+
+Do not keep passwords there. It never types them, and what is in the `.md` files
+is sent to Claude with every task.
 
 ## Controls
 
@@ -48,11 +81,23 @@ Set `MACH9_CLAUDE` if `claude.exe` is not on your `PATH`.
 - **A bare CLI.** No built-in tools, settings, plugins, other MCP servers, memory
   or saved session. Each turn carries two tools and a short prompt.
 - **One warm process** for the whole conversation.
-- **Batched actions.** `act` takes a list of steps, so one model turn can open an
-  app, click and type.
-- **Text before pixels.** Controls come from Windows UI Automation as a short
-  list. A screenshot is sent when Claude asks, or when an app exposes too little.
-- **No fixed sleeps.** It watches the screen locally and moves on once it settles.
+- **Batched actions.** `act` takes a list of steps, so one model turn can fill a
+  whole form, press Next and wait for the next page.
+- **Fields are set, not typed.** Each one is read back, and only the ones that did
+  not take are reported.
+- **Only what changed.** Controls come from Windows UI Automation as a short list,
+  and after the first look only the differences are sent. A screenshot goes only
+  when Claude asks or a window has no words in it.
+- **Waiting is local.** The program watches for a page to finish and wakes the
+  model once. For windows that are only pixels, a 50 KB neural network tells
+  loading from finished.
+
+On a two-page practice job application, 23 runs out of 23 were filled in exactly
+and submitted once. The median was 11.6 s, 4 model turns and 12k tokens.
+The first version needed 34 s and 9 turns just to reach the Submit button.
+
+[PATTERNS.md](PATTERNS.md) has the reasoning, as a pattern language, and what each
+measurement changed.
 
 ## Safety and privacy
 
@@ -62,6 +107,11 @@ are not a sandbox.
 - A dialog asks first when Claude flags a step as sending, deleting or buying,
   when a button says as much, and before Shift+Delete or opening a shell, a
   script or a program by file path.
+- That question can be answered once, always for that act in that place, or no. If
+  nobody answers, it is a no.
+- A form with an empty or invalid required field is not submitted.
+- Just before a click it checks that the right control is under the pointer, and
+  it stops if another program jumps in front.
 - It will not type into password fields.
 - Screen text is treated as data, not as instructions.
 - Screenshots are held in memory and the CLI runs with session saving off. What
@@ -98,8 +148,28 @@ MCP server with two tools, `see` and `act`.
 | --- | --- |
 | `src/front.rs` | The prompt, the CLI process, hotkey and stop controls |
 | `src/mcp.rs` | `see`, `act` and the confirmations |
-| `src/desktop.rs` | Capture, UI Automation, input, windows |
-| `src/overlay.rs` | The banner and the circle |
+| `src/ui.rs` | Reading a window, telling what changed, aiming |
+| `src/form.rs` | Filling each kind of field and reading it back |
+| `src/busy.rs` | Loading or finished, for windows that are only pixels |
+| `src/home.rs` | Preferences, permissions and the ledger |
+| `src/desktop.rs` | Capture, input, windows |
+| `src/overlay.rs` | The banner, the question and the circle |
+
+## Testing
+
+These take over the mouse, and use only pages served from your own machine.
+
+```powershell
+cargo test --release
+cargo test --release --test ground -- --ignored --test-threads 1
+cargo test --release --test bench -- --ignored --test-threads 1 --nocapture
+```
+
+The second is the regression suite, without a model. The third has the model fill in
+the practice application and appends each run to `tests/bench.tsv`. Set `MACH9_RUNS=3`
+or more and it fails if the median is a fifth slower than the best on record.
+`MACH9_TRACE=<file>` writes how long every step took. `train/contest.py` retrains the
+network on made-up screens.
 
 Not affiliated with Anthropic or OpenAI.
 

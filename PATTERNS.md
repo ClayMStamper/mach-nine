@@ -19,7 +19,7 @@ decides which of the two should carry some piece of the work.
 
 ---
 
-## 1. Pilot and autopilot
+## 1. Pilot and autopilot ★★
 
 **If the model touches every movement, each one costs a second. If the program
 decides, it does the wrong thing quickly.**
@@ -29,7 +29,7 @@ checks it, and speaks up only when it cannot.
 
 Completed by 4 One breath, 5 Hand over the form, 7 Wait in the dark, 9 Proof of touch.
 
-## 2. A fresh desk for each job
+## 2. A fresh desk for each job ★★
 
 **A long run needs to remember, but every remembered screen makes the next turn
 slower and dearer, and old screens mislead.**
@@ -39,7 +39,7 @@ only two small things on disk: what the user prefers, and what has been finished
 
 Completed by 3 The ledger, 11 House rules.
 
-## 3. The ledger
+## 3. The ledger ★★
 
 **Loops get interrupted. Starting again must neither skip an item nor do one twice.**
 
@@ -47,7 +47,7 @@ Therefore: write down each item's outcome before going to the next. On restart,
 read the ledger first. An item that was under way when the run died is marked
 uncertain and left to the user, never repeated blindly.
 
-## 4. One breath
+## 4. One breath ★★
 
 **The model can see several moves ahead, but is made to stop after each one.**
 
@@ -56,7 +56,7 @@ at the first that does not do what it should.
 
 Completed by 9 Proof of touch.
 
-## 5. Hand over the form
+## 5. Hand over the form ★★
 
 **A form is one thought ("these are my details") but twenty clicks.**
 
@@ -65,7 +65,7 @@ label, set it directly, read it back, and report only the ones that did not take
 
 Completed by 9 Proof of touch.
 
-## 6. Tell me what changed
+## 6. Tell me what changed ★★
 
 **The model needs to know the screen, but most of the screen is what it was a
 moment ago.**
@@ -75,7 +75,7 @@ full once, and after that only what appeared, vanished or changed.
 
 Completed by 8 Quiet water, 10 Words before pictures.
 
-## 7. Wait in the dark
+## 7. Wait in the dark ★★
 
 **Waiting is most of the time in real work, and a model that polls pays for every
 look.**
@@ -85,33 +85,44 @@ for it locally, and wake the model once.
 
 Completed by 8 Quiet water.
 
-## 8. Quiet water
+## 8. Quiet water ★★
 
 **Act too soon and the click lands on a page that is still moving. Wait too long
 and speed is lost. Carets, spinners and adverts never stop moving at all.**
 
-Therefore: watch cheaply and often, tell meaningless motion from meaningful, and
-go the moment the meaningful kind stops.
+Therefore: listen to the words, not the water. A window is ready when what is
+written in sight has stopped changing and nothing in it says it is busy. An
+advert changes pixels, not words, so it drops out by itself.
 
-Open question: is a rule enough to tell them apart, or does it take a trained
-network? Decide by measuring.
+Only a window with next to no words is judged by its pixels. There a small
+trained network tells loading from finished, and a picture that has not moved for
+three seconds is finished whatever the network thinks.
 
-## 9. Proof of touch
+## 8a. What is in sight comes first ★★
+
+**A long page has thousands of things on it. Reading them all is slow, and
+listing them all crowds out the few that matter.**
+
+Therefore: while waiting, read only what is on screen. When telling the model, give
+what is on screen first claim on the room, then what lies just below it.
+
+## 9. Proof of touch ★★
 
 **Input is fired blind. Speed multiplies whatever error there is.**
 
 Therefore: just before acting, find the control again and check that it is what
-lies under the pointer. Just after, check that the effect happened. Fail loudly.
+lies under the pointer, three times running, because the first answer can be a
+guess. Check too that the same program is still in front. Just after, check that the effect happened. Fail loudly.
 
-## 10. Words before pictures
+## 10. Words before pictures ★★
 
 **A picture shows everything and costs the most. The list of controls is cheap,
 but some programs barely fill it in.**
 
 Therefore: send words by default. Send pixels when the words are thin or the model
-asks, and then only the part that changed.
+asks, and never the same picture twice.
 
-## 11. House rules
+## 11. House rules ★★
 
 **The user should not have to say things twice, but a screen full of strangers'
 text must not be able to teach the pilot new habits.**
@@ -119,23 +130,25 @@ text must not be able to teach the pilot new habits.**
 Therefore: keep preferences in a plain file the user can read and edit. A
 preference may guide. It can never grant a permission.
 
-## 12. Ask once, at the threshold
+## 12. Ask once, at the threshold ★★
 
 **Asking every time makes the user stop reading. Never asking is how harm is done.**
 
 Therefore: ask at the moment before something leaves the machine or is lost. Let
 the answer be "once", "always, here" or "no". Remember "always" by place and by
-act, and let only the user's own hand give it.
+act, and let only the user's own hand give it. If nobody answers, that is a no.
+Never ask about, or send, a form that still has a hole in it.
 
-Completed by 13 The hand on the wheel.
+Completed by 13 One hand on the wheel.
 
-## 13. The hand on the wheel
+## 13. One hand on the wheel ★
 
 **The user and the pilot share one mouse.**
 
 Therefore: the user's hand always wins, at once, and the pilot says why it stopped.
+Only one pilot may drive at a time.
 
-## 14. The stopwatch in the wall
+## 14. The stopwatch in the wall ★★
 
 **What is not measured drifts, and a speed-up that breaks something is worthless.**
 
@@ -148,3 +161,38 @@ right answer is known, and accept no change that is slower or less exact there.
 
 **v1.** Written before the second round of code. Patterns 1, 4, 10 and 13 exist in
 the first version in part. The rest are conjectures.
+
+**v2.** Rewritten from measurements on the practice ground: a two-page job
+application with a masked phone field, a searching drop-down, a native
+drop-down, a file upload, a date and slow pages. Same model throughout.
+
+| | Time | Turns | Acting |
+| --- | --- | --- | --- |
+| v1 code | 34 s to reach Submit | 9 | |
+| 5 Hand over the form, 7 Wait in the dark | 11.1 to 14.3 s, submitted | about 5 | 2.8 to 4.2 s |
+| v2, 23 runs, all exact | median 11.6 s | 4 | 4.4 s |
+
+What the measurements changed:
+
+- **8 Quiet water was asked the wrong way.** "Which motion matters?" is hard.
+  "Have the words settled?" is easy, and answers it for almost every window. The
+  contradiction went away instead of being balanced.
+- **The network earned a small place, not a large one.** On made-up screens the
+  best hand-written rule was right 79% of the time and the network 99.6%; on
+  kinds of spinner neither had been tuned on, 80% against 97.5%. On a real
+  window that is only pixels the simple rule moved on too early every time
+  there was no advert, and the network 0 times in 36. But when it was asked about an ordinary small page
+  it was wrong for ten seconds at a time. So it is used only where there are
+  no words, and never trusted against three seconds of stillness.
+- **8a is new.** A long chat had 3,427 controls. Reading them took 0.9 s a time,
+  and the reply on screen was cut from the view to make room for buttons
+  scrolled out of sight. The same question went from 20 s to 5.7 s.
+- **9 Proof of touch needed asking three times.** The browser's first answer to
+  "what is under this point?" can be wrong while a banner is arriving.
+- **13 grew.** Two pilots once ran at the same moment and pushed each other's
+  windows about. Nothing wrong was sent, but only because of 9 and 12.
+- **A faster model was slower.** Haiku took 17 to 29 s on the same form, because it
+  needed more turns. Fewer turns beat quicker ones.
+
+Still conjecture: reading only the changed part of a picture (from 10), and
+acting while the user is still talking.
