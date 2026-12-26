@@ -753,7 +753,12 @@ impl Server {
                 if !self.looping && say.is_empty() {
                     return Err("finish needs `say`: what to tell the user".into());
                 }
-                let text = if self.looping { text } else { say };
+                // Without proof, the reason is all that the user has to go by.
+                let text = if self.looping && !text.is_empty() {
+                    text
+                } else {
+                    say
+                };
                 self.note("outcome", &format!("{status}\t{text}"));
                 return Ok(());
             }
@@ -926,6 +931,16 @@ impl Server {
         Ok(())
     }
 
+    /// Whether words are on the page, in sight or not. After a final press,
+    /// only what is new since then counts.
+    fn is_further_down(&mut self, text: &str) -> bool {
+        let words = self.ui.all_words();
+        let before = self.before_press.as_deref().unwrap_or("");
+        either(text)
+            .map(squash)
+            .any(|t| !t.is_empty() && words.contains(&t) && !before.contains(&t))
+    }
+
     /// Watches for something without bothering the model.
     fn wait(&mut self, step: &Value, text: &str) -> Result<(), String> {
         let gone = step["gone"].as_bool().unwrap_or(false);
@@ -942,7 +957,14 @@ impl Server {
                 return Err(TAKEN_OVER.into());
             }
             let look = Instant::now();
-            let there = self.ui.shows(text);
+            let there = if gone {
+                self.ui.shows(text)
+            } else {
+                either(text).any(|t| self.ui.shows(t))
+                    // A long page has it, only not in sight. Not at once: the
+                    // next page may have the same words where this one had them.
+                    || (start.elapsed() > ms(4000) && self.is_further_down(text))
+            };
             if there && !gone {
                 if woken {
                     trace::time("filled after wake", || ());
@@ -1233,6 +1255,11 @@ fn steps_of(arguments: &Value) -> Result<Vec<Value>, String> {
 }
 
 /// A whole number, however it was written.
+/// The wordings of which any will do.
+fn either(text: &str) -> impl Iterator<Item = &str> {
+    text.split(" | ").map(str::trim).filter(|t| !t.is_empty())
+}
+
 fn whole(value: &Value) -> Option<i64> {
     match value {
         Value::Number(n) => n.as_i64().or_else(|| {
@@ -1347,7 +1374,7 @@ fn tools() -> Value {
                             "do": {"enum": ["fill", "click", "double_click", "right_click", "type", "key", "wait", "open", "focus", "scroll", "drag", "read", "point", "remember", "finish"]},
                             "el": {"type": ["integer", "string"], "description": "control number, or its exact name"},
                             "fields": {"type": "object", "description": "fill: control number (or exact name, or question) to value. Text, true/false, an option's name (also for a group), a list of them, or a full file path for an upload button."},
-                            "text": {"type": "string", "description": "type: the text. key: e.g. ctrl+s. wait: words you are sure will appear, or none to wait until the page is ready. open: app, file or URL. focus: part of the title of a window or a tab, in any program. read: words to look for, or none for the whole window. point: caption. remember: a lasting preference. finish: proof, words quoted from the screen."},
+                            "text": {"type": "string", "description": "type: the text. key: e.g. ctrl+s. wait: words you are sure will appear, or several joined by ' | ' of which any will do, or none to wait until the page is ready. open: app, file or URL. focus: part of the title of a window or a tab, in any program. read: words to look for, or none for the whole window. point: caption. remember: a lasting preference. finish: proof, words quoted from the screen."},
                             "say": {"type": "string", "description": "finish: one short sentence for the user"},
                             "gone": {"type": "boolean", "description": "wait until the words are gone"},
                             "ms": {"type": "integer", "description": "longest wait"},

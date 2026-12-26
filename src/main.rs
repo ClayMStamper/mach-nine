@@ -39,6 +39,17 @@ fn main() {
         ["--version" | "-V" | "version"] => {
             return println!("mach9 {}", env!("CARGO_PKG_VERSION"));
         }
+        ["say"] => {
+            eprintln!("Say what? For example: mach9 say \"use the other resume from now on\"");
+            std::process::exit(2);
+        }
+        ["say", ref words @ ..] => {
+            if front::say(&words.join(" ")) {
+                return println!("Passed on.");
+            }
+            eprintln!("Nothing took it: no Mach Nine is running, or it is too old to listen.");
+            std::process::exit(1);
+        }
         ["guide" | "--guide"] => {
             use std::io::Write;
             // Whoever reads it may close the pipe early.

@@ -22,6 +22,8 @@ struct Ahead {
     /// It needs the front no longer: its window is up, or never will be.
     settled: bool,
     told: bool,
+    /// How many things the user has said to it since it was told.
+    added: u32,
     /// What its Claude has said so far, for when its time comes.
     heard: VecDeque<Event>,
 }
@@ -82,9 +84,54 @@ struct Line {
     /// Processes that have started and been told nothing.
     warm: VecDeque<Pilot>,
     opened: usize,
+    /// Said while a window was on its way up, and not passed on yet.
+    said: VecDeque<String>,
+    /// All that the user has said since the list began. It holds for every
+    /// item that is still to come.
+    standing: Vec<String>,
+}
+
+/// The task for an item, with what the user has said since.
+fn with_standing(words: String, standing: &[String]) -> String {
+    if standing.is_empty() {
+        return words;
+    }
+    format!(
+        "{words}\n\n(The user has said this since the list began. It holds for this item as far as it fits; the latest wins.)\n- {}",
+        standing.join("\n- ")
+    )
 }
 
 impl Line {
+    /// Takes in what the user says while the list is under way: it goes to the
+    /// round that is acting, to the one that is planning, and to all to come.
+    fn direct(&mut self, session: &mut Session, words: String) {
+        crate::trace::event("directed", json!({"characters": words.chars().count()}));
+        let under_way = session.busy.is_some() && DRIVING.load(SeqCst);
+        match session.held.as_mut() {
+            Some(task) => {
+                println!("  + {words}");
+                *task += &format!("\n\n(The user adds:) {words}");
+            }
+            None if under_way => session.add(&words),
+            None => println!("  + {words}"),
+        }
+        for ahead in &mut self.waiting {
+            if ahead.told {
+                ahead.added += 1;
+                let note = format!("{} more", ahead.added);
+                let _ = std::fs::write(ahead.pilot.state.join("added"), note);
+                let words = format!("(The user adds, while you work:) {words}");
+                ahead
+                    .pilot
+                    .say(json!({"type": "user", "message": {"role": "user", "content": words}}));
+            } else {
+                ahead.words += &format!("\n\n(The user adds:) {words}");
+            }
+        }
+        self.standing.push(words);
+    }
+
     /// Opens the page of an item and sees its window into place.
     fn prepare(
         &mut self,
@@ -113,6 +160,7 @@ impl Line {
             window: None,
             settled: false,
             told: false,
+            added: 0,
             heard: VecDeque::new(),
         });
         let start = Instant::now();
@@ -124,8 +172,13 @@ impl Line {
             let Ok(event) = events.recv_timeout(Duration::from_millis(100)) else {
                 continue;
             };
-            if let Some(Event::TakeOver(_) | Event::Hotkey) = route(event, &mut self.waiting) {
-                return Ok(Prepared::Disturbed);
+            match route(event, &mut self.waiting) {
+                Some(Event::TakeOver(_) | Event::Hotkey) => return Ok(Prepared::Disturbed),
+                Some(Event::Typed(words)) if ears::says_stop(&words) => {
+                    return Ok(Prepared::Disturbed);
+                }
+                Some(Event::Typed(words)) => self.said.push_back(words),
+                _ => {}
             }
         }
         Ok(Prepared::Yes)
@@ -142,6 +195,9 @@ impl Line {
             self.warm.push_back(last);
         }
         session.held = (!next.told).then_some(next.words);
+        session.added = next.added;
+        session.total_added = next.added;
+        session.last_added = self.standing.last().cloned().unwrap_or_default();
         session.turns += 1;
         session.set_off();
         Some((next.item, next.window, next.heard))
@@ -176,6 +232,8 @@ pub fn run(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Strin
         waiting: VecDeque::new(),
         warm: VecDeque::new(),
         opened: 0,
+        said: VecDeque::new(),
+        standing: Vec::new(),
     };
     let result = go_through(session, events, &mut line);
     // However it ended, the user gets their desktop back.
@@ -253,7 +311,7 @@ fn go_through(
                 && !disturbed
                 && let Some(item) = items.pop_front()
             {
-                let words = task.replace("{}", &item);
+                let words = with_standing(task.replace("{}", &item), &line.standing);
                 match line.prepare(session, events, item.clone(), words)? {
                     Prepared::Yes => {}
                     Prepared::Disturbed => disturbed = true,
@@ -267,6 +325,9 @@ fn go_through(
                         tally.push(("failed", item));
                     }
                 }
+            }
+            while let Some(words) = line.said.pop_front() {
+                line.direct(session, words);
             }
             if disturbed {
                 println!("\nStopped. Run the same command to carry on where this left off.");
@@ -314,6 +375,7 @@ fn go_through(
                     );
                 }
             }
+            words = with_standing(words, &line.standing);
             ledger
                 .write("started", &item, "")
                 .map_err(|e| format!("cannot write the ledger: {e}"))?;
@@ -327,6 +389,20 @@ fn go_through(
             };
             let Some(event) = route(event, &mut line.waiting) else {
                 continue;
+            };
+            let event = match event {
+                Event::Typed(words) if !ears::says_stop(&words) => {
+                    line.direct(session, words);
+                    continue;
+                }
+                Event::Typed(_) => {
+                    session.stop(Takeover::Told);
+                    if session.held.take().is_some() {
+                        break json!({"is_error": true});
+                    }
+                    continue;
+                }
+                other => other,
             };
             match session.follow(event, true) {
                 Ok(Some(result)) => break result,

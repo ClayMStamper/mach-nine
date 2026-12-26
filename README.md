@@ -155,6 +155,8 @@ is sent to Claude with every task.
 
 - **Ctrl+Alt+9** brings Mach Nine up from any app, or with `--listen` opens the
   microphone.
+- `mach9 say "use the other resume from now on"`, from any other terminal, tells the run
+  under way something without stopping it. In a list it also holds for what follows.
 - While it works, **move or click the mouse**, press **Esc twice**, or press
   **Ctrl+Alt+9** to stop it. Your input always wins.
 - The conversation carries on after a stop, so type the correction.

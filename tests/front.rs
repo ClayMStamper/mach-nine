@@ -268,3 +268,81 @@ fn the_usual_log_tells_what_happened_and_not_what_was_said() {
         assert!(all.contains(part), "no {part:?} in {all}");
     }
 }
+
+/// Runs a list, and says something to it from elsewhere after a while.
+fn directed(stage: &Stage, list: &str, after: u64, words: &str) -> (Shown, std::process::Output) {
+    std::thread::scope(|scope| {
+        let said = scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(after));
+            stage.command(&["say", words]).output().unwrap()
+        });
+        let shown = stage.play(&["--each", list, "do {}"], &[]);
+        (shown, said.join().unwrap())
+    })
+}
+
+#[test]
+#[ignore = "takes the wheel"]
+fn a_list_takes_directions_without_starting_over() {
+    // The first item has already planned its end when the words come.
+    let stage = Stage::new(json!([
+        {"when": "the blue one", "do": [finish("ask", "went by the new word")]},
+        {"do": [{"act": [{"do": "wait", "text": "words that never come", "gone": false, "ms": 1},
+            {"do": "finish", "status": "ask", "say": "too soon"}]},
+            {"act": [{"do": "wait", "ms": 1}]}, {"wait": 6000}, finish("ask", "went by the old word")]}]));
+    let list = stage.list("first\nsecond\nthird\n");
+    let (shown, said) = directed(&stage, &list, 4000, "use the blue one");
+    assert!(said.status.success(), "{said:?}\n{}", shown.text);
+    assert!(shown.text.contains("+ use the blue one"), "{}", shown.text);
+    let ends: Vec<_> = stage
+        .ledger()
+        .into_iter()
+        .filter(|(s, _)| s != "started")
+        .collect();
+    assert_eq!(ends.len(), 3, "{}", shown.text);
+    assert!(ends.iter().all(|(s, _)| s == "ask"), "{}", shown.text);
+    // The first is asked again with the words, the rest are told from the start,
+    // and the reason is kept.
+    assert_eq!(
+        shown.text.matches("ask: went by the new word").count(),
+        3,
+        "{}",
+        shown.text
+    );
+    assert!(!shown.text.contains("ask: too soon"), "{}", shown.text);
+}
+
+#[test]
+#[ignore = "takes the wheel"]
+fn what_was_planned_before_the_last_word_is_held_back() {
+    let stage = Stage::new(json!([{"do": [
+        {"act": [{"do": "wait", "text": "words that never come", "gone": true, "ms": 30}]},
+        {"act": [{"do": "wait", "ms": 1}]},
+        {"wait": 6000},
+        finish("ask", "before reading"),
+        finish("ask", "after reading")]}]));
+    let list = stage.list("only\n");
+    let (shown, said) = directed(&stage, &list, 4000, "one more thing");
+    assert!(said.status.success(), "{said:?}");
+    assert!(shown.text.contains("held back"), "{}", shown.text);
+    assert!(shown.text.contains("ask: after reading"), "{}", shown.text);
+}
+
+#[test]
+#[ignore = "takes the wheel"]
+fn a_list_can_be_told_to_stop_from_elsewhere() {
+    let stage = Stage::new(json!([{"do": [{"wait": 20000}, finish("ask", "never")]}]));
+    let list = stage.list("first\nsecond\n");
+    let (shown, said) = directed(&stage, &list, 4000, "stop");
+    assert!(said.status.success(), "{said:?}");
+    let ledger = stage.ledger();
+    assert!(
+        ledger.iter().any(|(s, i)| s == "stopped" && i == "first"),
+        "{}",
+        shown.text
+    );
+    assert!(!ledger.iter().any(|(_, i)| i == "second"), "{ledger:?}");
+    // With nobody there, it says so.
+    let said = stage.command(&["say", "hello"]).output().unwrap();
+    assert_eq!(said.status.code(), Some(1), "{said:?}");
+}

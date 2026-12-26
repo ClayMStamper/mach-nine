@@ -29,6 +29,9 @@ mach9 [options] [task]        run a task, or open a prompt
 mach9 remember <preference>   keep a preference for every later run
 mach9 watch <name>            show it something: do it once by hand, by that name
 mach9 trace                   what the latest run did, step by step, and how long it took
+mach9 say <words>             tell the one that is running something, from anywhere: a
+                              change, an addition, or stop. In a list it holds for the
+                              item under way and all that follow
 
   --each <file> <task>  do the task once per line of a file; {} is the line.
                         An address can have notes after it: https://... | notes
@@ -73,6 +76,10 @@ If an act is certain to complete the task and there is nothing on screen to read
 const ROUND: &str = "
 
 This is one round of an unattended loop. Do this one item only. End with a `finish` step: `done` with a few words copied exactly from the screen that prove it went through (words anyone would see there, not a reference number), `empty` if there is nothing left to do, `ask` if it needs the user (say what for), or `failed` (say why).
+
+After the final press, wait for any of the ways a site may put it, such as `successfully submitted | received your application | thank you for applying`, and finish with the words that came.
+
+The user may add something while you work, for this item and those after it. Follow it, and let the latest word win.
 
 You may be given the path that worked on this site last time: the names of its fields and buttons, in order. If you know the answers it needs, take all of it in one act, by name, from the page in front of you through to its `finish`. Include every field it names, even one that is not on the page yet: it comes up once another is answered. Add whatever this page asks beyond it. It is safe to try: the act stops at the first step that does not fit, nothing is sent while a question is new to you, and you are shown what is there instead.";
 
@@ -488,6 +495,10 @@ struct Session {
     added: u32,
     /// The same since this process started, which is how the tool server counts.
     total_added: u32,
+    /// The latest of them.
+    last_added: String,
+    /// The next turn begins with all that was said.
+    rereads: bool,
     /// Set to stop listening. None while the microphone is closed.
     ears: Option<Arc<AtomicBool>>,
     talking: bool,
@@ -541,6 +552,7 @@ impl Session {
             Some(spare) => spare,
             None => self.hire()?,
         };
+        self.total_added = 0;
         if more_to_come {
             self.spare = Some(self.hire()?);
         }
@@ -566,7 +578,6 @@ impl Session {
     /// Another Claude for one that is gone.
     fn start_over(&mut self) -> std::io::Result<()> {
         self.fresh_desk(false)?;
-        self.total_added = 0;
         self.held = None;
         self.unwinding = false;
         self.finished = 0;
@@ -625,6 +636,7 @@ impl Session {
     fn add(&mut self, words: &str) {
         self.added += 1;
         self.total_added += 1;
+        self.last_added = words.to_string();
         let back = if ears::takes_back(words) {
             "back"
         } else {
@@ -922,6 +934,9 @@ impl Session {
                             self.has_read_all();
                             self.set_off();
                         }
+                        if std::mem::take(&mut self.rereads) {
+                            self.has_read_all();
+                        }
                         // Stopped before the turn began: nothing to interrupt then.
                         if self.busy.is_some() && !DRIVING.load(SeqCst) {
                             self.pilot.interrupt();
@@ -990,6 +1005,22 @@ impl Session {
                             self.tell(&task);
                         }
                     }
+                    // The words came as Claude was closing, so it ended without
+                    // acting on them. Once more, with them.
+                    Some("result")
+                        if looping
+                            && self.added > 0
+                            && message["is_error"] != true
+                            && DRIVING.load(SeqCst)
+                            && self.pilot.read("outcome").is_none() =>
+                    {
+                        self.added = 0;
+                        self.rereads = true;
+                        let words = std::mem::take(&mut self.last_added);
+                        self.tell(&format!(
+                            "You ended without a `finish` step. The user had added: {words}\nGo on from what is on screen, and end with `finish`. Do not repeat a step that may have sent something."
+                        ));
+                    }
                     Some("result") => return Ok(Some(message)),
                     _ => {}
                 }
@@ -998,6 +1029,67 @@ impl Session {
         }
         Ok(None)
     }
+}
+
+/// Where `mach9 say` leaves its words. Taking them away is the receipt.
+fn letterbox() -> PathBuf {
+    home::dir().join("say")
+}
+
+/// What is said from another terminal, or by another program, counts as typed.
+fn hear_from_elsewhere(events: Sender<Event>) {
+    let box_ = letterbox();
+    // Whatever was meant for an earlier run is not meant for this one.
+    let _ = std::fs::remove_dir_all(&box_);
+    let _ = std::fs::create_dir_all(&box_);
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_millis(150));
+            let files = std::fs::read_dir(&box_).into_iter().flatten().flatten();
+            let mut files: Vec<PathBuf> = files
+                .map(|f| f.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "txt"))
+                .collect();
+            files.sort();
+            for file in files {
+                let words = home::read_text(&file).unwrap_or_default();
+                let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+                // Not taken away means that it would be heard twice.
+                if std::fs::remove_file(&file).is_ok()
+                    && !words.is_empty()
+                    && events.send(Event::Typed(words)).is_err()
+                {
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// Passes words to the run under way. False if nothing took them.
+pub fn say(words: &str) -> bool {
+    let now = std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default();
+    let name = format!("{:020}-{}", now.as_nanos(), std::process::id());
+    let file = letterbox().join(&name).with_extension("txt");
+    // Written elsewhere first, so that half of it is never read.
+    let draft = file.with_extension("part");
+    if std::fs::write(&draft, words)
+        .and_then(|()| std::fs::rename(&draft, &file))
+        .is_err()
+    {
+        return false;
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        if !file.exists() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    // If it cannot be taken back, it was taken after all.
+    std::fs::remove_file(&file).is_err()
 }
 
 fn prompt() {
@@ -1168,6 +1260,8 @@ pub fn run(args: Vec<String>) {
         finished: 0,
         added: 0,
         total_added: 0,
+        last_added: String::new(),
+        rereads: false,
         ears: None,
         talking: false,
         last_sound: Instant::now(),
@@ -1180,6 +1274,7 @@ pub fn run(args: Vec<String>) {
         told_silent: false,
     };
     watch_input();
+    hear_from_elsewhere(sender.clone());
     // Something has to notice when nothing happens.
     let clock = sender.clone();
     thread::spawn(move || {

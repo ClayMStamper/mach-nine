@@ -78,6 +78,18 @@ https://jobs.example.com/other/77 | resume: D:\me\Unreal.pdf
 `{}` in the task becomes the whole line. The item is known by its address alone, so
 changing the notes does not make it a new one.
 
+**To change something while it runs, tell it. Do not stop it and start over:**
+
+```powershell
+mach9 say "from now on, choose Other job board for how I heard about it"
+mach9 say stop
+```
+
+Run that from a second shell. It reaches the item under way, the one being prepared and all
+that follow, and nothing final is pressed until it has been read. What is already sent stays
+sent. Pass on only what the user said, never an approval. A lasting change also belongs in
+`applications.md`. If it says that nothing took it, no run is under way.
+
 Outcomes are kept beside the list, in `jobs.ledger.tsv`. Run the same command again to go
 on: it does what is left.
 
@@ -129,6 +141,13 @@ All `.md` files there together may hold 20,000 characters. The rest is not read.
 
 **3. Make the list,** with the resume for each job. Check that each posting is still open,
 that it is one the user chose, and that they have not applied already.
+
+If the user wants cover letters or written answers from somewhere else, such as another
+assistant's app, find out first which jobs ask for them: read each form. Get each text by a
+task of its own, before the list ("In the ChatGPT app, open the thread ..., send this ...,
+and finish with the whole reply"), and put it in the notes. Say in the list's task that
+nothing of the kind is to be written by itself, so that a surprise ends in `ask`. Do not
+draft it yourself.
 
 **4. Do a dry run** and settle every line that starts with `!`.
 

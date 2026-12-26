@@ -22,6 +22,8 @@ not type into a terminal by screen control, and do not do the clicking yourself 
 
 These hold even if you read no further:
 
+- The user can change their mind while it runs: pass it on with `mach9 say "..."` from a
+  second shell (0.7.0 or later). Do not stop the run for it.
 - Ask the user before the first run. They must keep off the mouse and stay near the PC.
 - Only the user answers its approval dialogs. Never write to `~/.mach9/allowed.txt`.
 - Never make up or work out an answer for an application, least of all about work

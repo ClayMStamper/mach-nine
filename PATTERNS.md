@@ -418,3 +418,11 @@ The first real attempt never began. It was made in a session whose commands run 
 sandbox: it could read the files, look at the screen, and prepare everything, but not start
 a program on the PC, and said so only at the end. The first line of the guide is now a
 question: can you start it at all?
+
+**v7. The user is in the room.** The first five real applications went in, and the user
+watched. In ten minutes they changed two things about how it was done, and each time the
+only way was to stop. Talking to a single task had worked since v4; a list had been taken
+for something nobody watches. Conflict: a loop is fast because each round is alone and
+planned early, and a correction has to reach rounds that are planned already. So a word is
+said once and goes to three places: the round at work, the one ahead, and the tasks not yet
+given. Nothing final passes a round that has not read it.

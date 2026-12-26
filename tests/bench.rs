@@ -497,6 +497,72 @@ fn the_way_the_guide_says() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The user changes their mind while a list is under way, and nothing starts over.
+#[test]
+#[ignore = "drives the desktop and uses your Claude plan"]
+fn a_list_is_directed_on_the_way() {
+    let site = Site::start();
+    let home = std::env::temp_dir().join(format!("mach9-directed-{}", site.port));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("resume.pdf"), "%PDF-1.4 practice").unwrap();
+    let allowed = format!("127.0.0.1:{} | click | submit application\n", site.port);
+    std::fs::write(home.join("allowed.txt"), allowed).unwrap();
+    let details = format!(
+        "Job applications. My name is Ada Practice, ada@example.test, 512 555 0147, Austin, Texas, United States. No links. \
+         Work authorization: United States yes, no sponsorship now or later. Resume: {}. 8 years of experience. \
+         Earliest start: 2027-02-01. Engines shipped with: Unreal Engine and Godot only. \
+         Why I want to work there: \"I like fast, careful tools.\" Anything else to add: \"No.\" \
+         Gender: decline to say. No newsletters or other emails. Agreeing that what I sent is true: yes.",
+        home.join("resume.pdf").display()
+    );
+    std::fs::write(home.join("applications.md"), details).unwrap();
+    let browser = Browser::open(&site.url("/elsewhere"));
+    std::fs::write(home.join("browser.txt"), browser.settings()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let list = home.join("jobs.txt");
+    let pages = ["/careers/71", "/careers/82", "/careers/93"].map(|p| site.url(p));
+    std::fs::write(&list, pages.join("\n")).unwrap();
+    let mut child = mach9()
+        .args(["--each", list.to_str().unwrap(), "Apply for {}"])
+        .env("MACH9_HOME", &home)
+        .env("MACH9_ASK_SECONDS", "5")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = None;
+    let mut text = String::new();
+    let output = BufReader::new(child.stdout.take().unwrap());
+    for line in output.lines().map_while(Result::ok) {
+        println!("{line}");
+        // The first is under way, and the second is open and being planned.
+        if said.is_none() && line.starts_with("  \u{203a} ") {
+            let words = "my phone number has changed, use 737 555 0188 from now on";
+            let out = mach9()
+                .args(["say", words])
+                .env("MACH9_HOME", &home)
+                .output();
+            said = Some(out.unwrap().status.success());
+        }
+        text += &format!("{line}\n");
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(0), "{text}");
+    assert_eq!(said, Some(true), "{text}");
+    let sent = site.received();
+    let ids: Vec<&str> = sent.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["71", "82", "93"], "{text}");
+    for (id, sent) in &sent {
+        let digits: String = sent["phone"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        assert!(digits.ends_with("7375550188"), "{id}: {sent}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Two tasks typed one after the other at the prompt. Neither has anything to
 /// read back, so each should end with its act, and the second must not trip over
 /// what is left of the first.

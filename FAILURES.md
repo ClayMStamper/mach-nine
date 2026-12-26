@@ -74,8 +74,24 @@ in version 0.4, and that 0.5 fixes. Tests are in `src/` unless a file is named.
 | `watch` cannot have its hotkey. **Found** | Refuses to start. It used to run with no way to stop it | none: seen by hand |
 | No monitor is on. **Found** | No picture, rather than an empty one that ends the conversation | no_monitor_means_no_picture |
 
+## The first real applications
+
+Five were sent on a hosted job site. What went wrong there:
+
+| What happens | What it does | Test |
+| --- | --- | --- |
+| The user changes their mind in the middle of a list. **Found** | `mach9 say` reaches the round at work, the one ahead and all to come. The run had to be killed before | `front`: a_list_takes_directions, `bench`: a_list_is_directed_on_the_way |
+| They say it after the end was planned | Held back until it has been read | `front`: what_was_planned_before_the_last_word |
+| They say it as Claude is closing. **Found** | It is asked once more, with the words | `front`: a_list_takes_directions |
+| It waits for one wording and the site has another: 90 s lost. **Found** | A wait takes several wordings | `bench` |
+| It waits for a button that is there but out of sight: 20 s lost, twice. **Found** | After 4 s, anywhere on the page will do | `bench` |
+| It gives up after pressing Submit and the reason is lost. **Found** | The reason is in the ledger | `front`: a_list_takes_directions |
+
 ## Known and left
 
+- One application showed no confirmation after Submit, and its form was still there two
+  minutes later. It was marked `uncertain`, rightly. Why the site did not take it is not
+  known; the resume had been attached half a second before.
 - One tool server in 28 such runs ended without a word during a task. Claude started
   another and finished correctly. It has not happened again since every process
   began to record how it ends, so the cause is not known.
