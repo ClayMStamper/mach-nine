@@ -200,10 +200,26 @@ pub fn activate(window: HWND) {
 
 pub fn focus(query: &str) -> Result<(), String> {
     let query = query.to_lowercase();
-    let (window, _) = windows()
-        .into_iter()
-        .find(|(_, t)| !query.is_empty() && t.to_lowercase().contains(&query))
+    // A name that was spoken comes without its punctuation.
+    let plain = |s: &str| {
+        let words = s.split(|c: char| !c.is_alphanumeric());
+        words
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let all = windows();
+    let exact = |t: &str| !query.is_empty() && t.to_lowercase().contains(&query);
+    let close = |t: &str| {
+        let query = plain(&query);
+        !query.is_empty() && plain(&t.to_lowercase()).contains(&query)
+    };
+    let (window, _) = all
+        .iter()
+        .find(|(_, t)| exact(t))
+        .or_else(|| all.iter().find(|(_, t)| close(t)))
         .ok_or_else(|| format!("no window title contains {query:?}"))?;
+    let window = *window;
     activate(window);
     Ok(())
 }

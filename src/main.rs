@@ -8,6 +8,7 @@ compile_error!("Mach Nine only runs on Windows.");
 
 mod busy;
 mod desktop;
+mod ears;
 mod form;
 mod front;
 mod home;

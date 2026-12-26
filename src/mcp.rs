@@ -81,6 +81,8 @@ struct Server {
     /// Rounds need proof and leave a path. A single task needs neither.
     looping: bool,
     acted: Duration,
+    /// How much of what the user added has reached the model.
+    read_up_to: u32,
     /// Time spent at the door, which is not acting.
     held: Duration,
     /// The way taken so far, by name, each step with the site it was on.
@@ -349,6 +351,42 @@ impl Server {
         }
     }
 
+    /// How many times the user has added to the task, and whether the latest
+    /// took something back.
+    fn added(&self) -> (u32, bool) {
+        let read = |dir: &PathBuf| std::fs::read_to_string(dir.join("added")).ok();
+        let text = self.state.as_ref().and_then(read).unwrap_or_default();
+        let (count, back) = text.split_once(' ').unwrap_or((&text, ""));
+        (count.parse().unwrap_or(0), back == "back")
+    }
+
+    /// A turn that has begun since the last call began with all that was said.
+    fn catch_up(&mut self) {
+        let read = |dir: &PathBuf| std::fs::read_to_string(dir.join("read")).ok();
+        let read = self.state.as_ref().and_then(read);
+        let read = read.and_then(|r| r.parse().ok()).unwrap_or(0);
+        self.read_up_to = self.read_up_to.max(read);
+    }
+
+    /// Nothing final happens while the user is still talking, nor on a plan made
+    /// before the last thing they said.
+    fn heard_out(&mut self) -> Result<(), String> {
+        self.catch_up();
+        let start = Instant::now();
+        if let Some(talking) = self.state.as_ref().map(|dir| dir.join("talking")) {
+            while talking.exists() && !self.stopped() {
+                if start.elapsed() > ms(30_000) {
+                    return Err("the user is still talking. Wait for them, then try again".into());
+                }
+                sleep(ms(20));
+            }
+        }
+        if self.added().0 > self.read_up_to {
+            return Err("held back: the user has added something since you planned this. Read it, and do this only if it still holds".into());
+        }
+        Ok(())
+    }
+
     /// Nothing is sent with a hole in it.
     fn complete(&mut self) -> Result<(), String> {
         self.ui.refresh();
@@ -450,7 +488,9 @@ impl Server {
                 self.complete()?;
                 self.no_surprises()?;
             }
+            self.heard_out()?;
             self.consent(asked)?;
+            self.heard_out()?;
             if self.looping {
                 self.before_press = Some(self.ui.all_words());
             }
@@ -534,6 +574,7 @@ impl Server {
                 return home::remember(text).map_err(|e| e.to_string());
             }
             "finish" => {
+                self.heard_out()?;
                 let status = step["status"].as_str().unwrap_or("");
                 if !matches!(status, "done" | "empty" | "failed" | "ask") {
                     return Err("finish needs `status`: done, empty, failed or ask".into());
@@ -895,7 +936,11 @@ impl Server {
                 Some("open" | "focus" | "wait" | "finish")
             );
             let steps_so_far = self.way.as_ref().map_or(0, Vec::len);
-            let result = if self.stopped() {
+            self.catch_up();
+            let (added, back) = self.added();
+            let result = if back && added > self.read_up_to {
+                Err("the user has just taken something back: read it before going on".into())
+            } else if self.stopped() {
                 Err(TAKEN_OVER.to_string())
             } else if let (Some(title), false) = (self.astray(&there), moving) {
                 Err(format!(
@@ -1052,6 +1097,7 @@ pub fn serve() {
         shown: Vec::new(),
         looping: std::env::var_os("MACH9_LOOP").is_some(),
         acted: Duration::ZERO,
+        read_up_to: 0,
         held: Duration::ZERO,
         way: Some(Vec::new()),
         guided: Vec::new(),
@@ -1107,6 +1153,8 @@ pub fn serve() {
                 };
                 server.acted += start.elapsed() - std::mem::take(&mut server.held);
                 server.note("acted", &server.acted.as_millis().to_string());
+                // What was added until now travels back with this answer.
+                server.read_up_to = server.added().0;
                 Ok(json!({"content": content, "isError": failed}))
             }
             _ => Err(json!({"code": -32601, "message": "method not found"})),

@@ -399,3 +399,127 @@ fn the_last_word_rides_along() {
     assert!(quick >= 1, "neither took a single turn");
     assert!(!said.contains('✗') && !said.contains("    ! "), "{said}");
 }
+
+/// Runs `mach9 --listen` on a script of what is said and when, and stops it once
+/// it has been quiet. Gives back what it printed, each line with its time.
+fn talk_to_it(home: &std::path::Path, script: &str) -> Vec<(f32, String)> {
+    let file = home.join("said.tsv");
+    std::fs::write(&file, script).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mach9"))
+        .arg("--listen")
+        .env("MACH9_HOME", home)
+        .env("MACH9_EARS", &file)
+        .env("MACH9_ASK_SECONDS", "3")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = BufReader::new(child.stdout.take().unwrap());
+    let (sender, lines) = std::sync::mpsc::channel();
+    let start = Instant::now();
+    std::thread::spawn(move || {
+        for line in output.lines().map_while(Result::ok) {
+            let _ = sender.send((start.elapsed().as_secs_f32(), line));
+        }
+    });
+    let over = script
+        .lines()
+        .filter_map(|l| l.split('\t').next()?.parse::<f32>().ok())
+        .fold(0.0, f32::max)
+        / 1000.0;
+    let mut all: Vec<(f32, String)> = Vec::new();
+    while start.elapsed().as_secs_f32() < over + 45.0 {
+        match lines.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(line) => {
+                println!("{:6.1}  {}", line.0, line.1);
+                all.push(line);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(_) => {}
+        }
+        let ended = all
+            .iter()
+            .rfind(|(_, l)| l.contains(" turns · "))
+            .map(|(at, _)| *at);
+        let now = start.elapsed().as_secs_f32();
+        if ended.is_some_and(|at| at > over && now > at + 2.5) {
+            let _ = writeln!(input, "exit");
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    all
+}
+
+#[test]
+#[ignore = "drives the desktop and uses your Claude plan"]
+fn it_starts_while_you_talk_and_takes_a_correction() {
+    let site = Site::start();
+    let home = std::env::temp_dir().join(format!("mach9-bench-{}", site.port));
+    std::fs::create_dir_all(&home).unwrap();
+    let _browser = Browser::open(&site.url("/apply/7"));
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let said = talk_to_it(
+        &home,
+        "300\tpartial\tbring the window\n\
+        1800\tphrase\tbring the window called apply gameplay engineer to the front\n\
+        2400\tpartial\tand then\n3200\tpartial\tand then put Ada\n\
+        4200\tphrase\tand then put Ada Practice as the full name\n\
+        5000\tpartial\tand the email\n6500\tphrase\tand the email is ada at example dot test\n\
+        7200\tpartial\tno wait\n8600\tphrase\tno wait make the name Grace Hopper instead\n",
+    );
+    let mut tools = Tools::start("");
+    while tools
+        .act(json!([{"do": "focus", "text": format!("Apply: {ROLE}")}]))
+        .failed
+    {}
+    let view = tools.see().text;
+    let first = said
+        .iter()
+        .find(|(_, l)| l.contains("  › "))
+        .map(|(at, _)| *at);
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(
+        first.is_some_and(|at| at < 7.0),
+        "it did not begin before they had finished: {first:?}"
+    );
+    assert!(view.contains("\"Full name\" =\"Grace Hopper\""), "{view}");
+    assert!(view.contains("\"Email\" =\"ada@example.test\""), "{view}");
+}
+
+#[test]
+#[ignore = "drives the desktop and uses your Claude plan"]
+fn nothing_is_sent_when_the_sentence_ends_in_dont() {
+    // The same request, once taken back in the last breath and once not. Sending
+    // is already allowed here, so only listening to the end can prevent it.
+    for (last, sent) in [
+        (
+            "5500\tphrase\tactually no do not send it leave it there\n",
+            0,
+        ),
+        ("5500\tphrase\tthat is all thank you\n", 1),
+    ] {
+        let site = Site::start();
+        let home = std::env::temp_dir().join(format!("mach9-bench-{}", site.port));
+        std::fs::create_dir_all(&home).unwrap();
+        let place = format!("127.0.0.1:{}", site.port);
+        std::fs::write(
+            home.join("allowed.txt"),
+            format!("{place} | click | send message\n{place} | enter | send message\n"),
+        )
+        .unwrap();
+        let _browser = Browser::open(&site.url("/chat"));
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let script = format!(
+            "300\tpartial\tin the practice\n\
+            1500\tphrase\tin the practice chat window type hello there and send it\n\
+            2000\tpartial\ta\n2700\tpartial\tac\n3400\tpartial\tact\n4100\tpartial\tactu\n4800\tpartial\tactual\n{last}"
+        );
+        talk_to_it(&home, &script);
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let received = site.received();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(received.len(), sent, "{last}: {received:?}");
+    }
+}

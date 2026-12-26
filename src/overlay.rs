@@ -15,7 +15,35 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 /// Keeps its windows on screen until dropped or until its lifetime ends.
-pub struct Overlay(u32);
+pub struct Overlay(u32, isize);
+
+impl Overlay {
+    /// Changes what a caption says, in place.
+    pub fn say(&self, text: &str) {
+        let window = HWND(self.1 as *mut _);
+        let (_, width) = fitted(text);
+        unsafe {
+            let _ = SetWindowTextW(window, &HSTRING::from(text));
+            let left = (GetSystemMetrics(SM_CXSCREEN) - width) / 2;
+            let _ = SetWindowPos(
+                window,
+                None,
+                left,
+                8,
+                width,
+                40,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// What fits on one line, and how wide that is.
+fn fitted(text: &str) -> (String, i32) {
+    let text = crate::ui::clip(text, 110);
+    let width = (text.chars().count() as i32 * 11 + 48).min(1240);
+    (text, width)
+}
 
 impl Drop for Overlay {
     fn drop(&mut self) {
@@ -26,22 +54,26 @@ impl Drop for Overlay {
 }
 
 /// Windows die with the thread that made them, so each overlay gets its own.
-fn show(lifetime: Option<Duration>, build: impl FnOnce() + Send + 'static) -> Overlay {
+fn show(
+    lifetime: Option<Duration>,
+    build: impl FnOnce() -> Option<HWND> + Send + 'static,
+) -> Overlay {
     let (ready, started) = mpsc::channel();
     thread::spawn(move || unsafe {
         let mut message = MSG::default();
         // Creates the message queue before anyone can post WM_QUIT to it.
         let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
-        build();
+        let window = build().map_or(0, |w| w.0 as isize);
         if let Some(lifetime) = lifetime {
             SetTimer(None, 0, lifetime.as_millis() as u32, None);
         }
-        let _ = ready.send(GetCurrentThreadId());
+        let _ = ready.send((GetCurrentThreadId(), window));
         while GetMessageW(&mut message, None, 0, 0).0 > 0 && message.message != WM_TIMER {
             DispatchMessageW(&message);
         }
     });
-    Overlay(started.recv().unwrap_or(0))
+    let (thread, window) = started.recv().unwrap_or((0, 0));
+    Overlay(thread, window)
 }
 
 fn window(class: PCWSTR, text: &str, style: u32, x: i32, y: i32, w: i32, h: i32) -> Option<HWND> {
@@ -67,20 +99,18 @@ fn window(class: PCWSTR, text: &str, style: u32, x: i32, y: i32, w: i32, h: i32)
     }
 }
 
-fn caption(text: &str, center_x: i32, top: i32) {
+fn caption(text: &str, center_x: i32, top: i32) -> Option<HWND> {
     const CENTERED_BOTH_WAYS: u32 = 0x201; // SS_CENTER | SS_CENTERIMAGE
-    let width = (text.chars().count() as i32 * 11 + 48).min(900);
-    let Some(label) = window(
+    let (text, width) = fitted(text);
+    let label = window(
         w!("STATIC"),
-        text,
+        &text,
         CENTERED_BOTH_WAYS,
         center_x - width / 2,
         top,
         width,
         40,
-    ) else {
-        return;
-    };
+    )?;
     unsafe {
         let font = CreateFontW(
             -20,
@@ -106,6 +136,7 @@ fn caption(text: &str, center_x: i32, top: i32) {
         );
         let _ = ShowWindow(label, SW_SHOWNOACTIVATE);
     }
+    Some(label)
 }
 
 /// A status line at the top of the primary monitor.
@@ -113,7 +144,7 @@ pub fn banner(text: &str, lifetime: Option<Duration>) -> Overlay {
     let text = text.to_string();
     show(lifetime, move || {
         let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-        caption(&text, width / 2, 8);
+        caption(&text, width / 2, 8)
     })
 }
 
@@ -158,6 +189,7 @@ pub fn ring(x: i32, y: i32, text: &str, lifetime: Duration) -> Overlay {
         if !text.is_empty() {
             caption(&text, x, y + RADIUS + 8);
         }
+        None
     })
 }
 

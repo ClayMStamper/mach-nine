@@ -1,6 +1,6 @@
 [package]
 name = "mach9"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Fast desktop control for Claude, on top of the Claude CLI"
 repository = "https://github.com/ClayMStamper/mach-nine"
@@ -17,6 +17,8 @@ features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Speech",
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
