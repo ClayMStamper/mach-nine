@@ -766,7 +766,9 @@ impl Server {
                     self.ui.refresh();
                     let now = &self.ui.address;
                     let arrived = *now == address || (front(), now.clone()) != before;
-                    if arrived && crate::ui::host(now) == host && !self.ui.sparse() {
+                    // It may also have sent us on to another site.
+                    let there = crate::ui::host(now) == host || start.elapsed() > ms(2500);
+                    if arrived && there && !self.ui.sparse() {
                         break;
                     }
                     sleep(ms(50));

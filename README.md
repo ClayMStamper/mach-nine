@@ -53,7 +53,17 @@ happen. Run the same command again to pick up where it stopped:
   may have gone through.
 
 An item only counts as done when the proof is on screen, such as "Application
-received". The loop stops after three failures in a row.
+received", and was not there before Submit was pressed. The loop stops after three
+failures in a row.
+
+**Lists of addresses go fastest.** If a line is just a web address, the page is
+opened and read before Claude is asked anything. And once one application has gone
+through on a site, the names of its fields and buttons are kept as a path, so the
+next one there can usually be done in a single turn.
+
+Pages open in your usual browser. To use another, or a profile kept for this,
+put the program and its arguments in `~/.mach9/browser.txt`, one per line, with
+`{}` where the address goes.
 
 ## What it remembers
 
@@ -63,6 +73,8 @@ Plain text in `~/.mach9`, yours to read and edit:
 | --- | --- |
 | `*.md` | What you want it to know: `rules.md` from `remember`, and any file you add, such as your details |
 | `allowed.txt` | What you chose "Always allow this" for: one act, on one site or in one app |
+| `paths/` | The way through each site that worked: names of fields and buttons, and what drop-downs offer. Never your answers. Delete a file to forget it |
+| `browser.txt` | Optional: which browser to open pages with |
 | `runs.tsv` | Time, turns and tokens of every run |
 
 Do not keep passwords there. It never types them, and what is in the `.md` files
@@ -84,7 +96,8 @@ is sent to Claude with every task.
 - **Batched actions.** `act` takes a list of steps, so one model turn can fill a
   whole form, press Next and wait for the next page.
 - **Fields are set, not typed.** Each one is read back, and only the ones that did
-  not take are reported.
+  not take are reported. Boxes of several lines are typed for real, because rich
+  text boxes can show words their page never received.
 - **Only what changed.** Controls come from Windows UI Automation as a short list,
   and after the first look only the differences are sent. A screenshot goes only
   when Claude asks or a window has no words in it.
@@ -92,9 +105,12 @@ is sent to Claude with every task.
   model once. For windows that are only pixels, a 50 KB neural network tells
   loading from finished.
 
-On a two-page practice job application, 58 runs out of 58 were filled in exactly
-and submitted once. The median was 11.6 s, 4 model turns and 12k tokens.
-The first version needed 34 s and 9 turns just to reach the Submit button.
+Measured on two practice job sites served from this machine, one of them built like
+a hosted application form (a frame, searching drop-downs, rich text boxes, questions
+that appear as you answer). Two lists of ten: all twenty filled in exactly and
+submitted once. The first on a site took 12 to 14 s. Once the path was known, the
+rest took 8 to 9 s each, one model turn and 3k tokens. A single application on its
+own takes about 12 s. No real job site has been measured.
 
 [PATTERNS.md](PATTERNS.md) has the reasoning, as a pattern language, and what each
 measurement changed.
@@ -110,6 +126,8 @@ are not a sandbox.
 - That question can be answered once, always for that act in that place, or no. If
   nobody answers, it is a no.
 - A form with an empty or invalid required field is not submitted.
+- Nor is one holding a question Claude has neither seen nor answered, such as one
+  that only appeared because of another answer.
 - Just before a click it checks that the right control is under the pointer, and
   it stops if another program jumps in front.
 - It will not type into password fields.
@@ -167,7 +185,9 @@ cargo test --release --test bench -- --ignored --test-threads 1 --nocapture
 
 The second is the regression suite, without a model. The third has the model fill in
 the practice application and appends each run to `tests/bench.tsv`. Set `MACH9_RUNS=3`
-or more and it fails if the median is a fifth slower than the best on record.
+or more and it fails if the median is a fifth slower than the best on record (5 for
+the list of addresses, which goes to `tests/bench-list.tsv`; `MACH9_KIND` is
+`careers` or `apply`).
 `MACH9_TRACE=<file>` writes how long every step took. `train/contest.py` retrains the
 network on made-up screens.
 

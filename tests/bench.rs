@@ -332,4 +332,70 @@ fn a_list_of_addresses() {
         (count, count, count),
         "each exactly right, once"
     );
+    // The usual item must not grow slower than a fifth over the best on record.
+    if count >= 5 {
+        let log = std::fs::read_to_string("tests/bench-list.tsv").unwrap();
+        let best = log
+            .lines()
+            .filter_map(|line| {
+                let cells: Vec<&str> = line.split('\t').collect();
+                let each: Vec<f32> = cells[3]
+                    .trim_matches(['[', ']'])
+                    .split(", ")
+                    .filter_map(|t| t.parse().ok())
+                    .collect();
+                (cells[1] == kind && each.len() >= 5).then(|| median(each))
+            })
+            .min_by(f32::total_cmp)
+            .unwrap();
+        let now = median(times);
+        println!("median {now:.1}s, best on record {best:.1}s");
+        assert!(now <= best * 1.2, "slower: {now:.1}s against {best:.1}s");
+    }
+}
+
+/// Two tasks typed one after the other at the prompt. Neither has anything to
+/// read back, so each should end with its act, and the second must not trip over
+/// what is left of the first.
+#[test]
+#[ignore = "drives the desktop and uses your Claude plan"]
+fn the_last_word_rides_along() {
+    let site = Site::start();
+    let home = std::env::temp_dir().join(format!("mach9-bench-{}", site.port));
+    std::fs::create_dir_all(&home).unwrap();
+    let _browser = Browser::open(&site.url("/apply/7"));
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mach9"))
+        .env("MACH9_HOME", &home)
+        .env("MACH9_ASK_SECONDS", "5")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut said = String::new();
+    let mut ended = 0;
+    let window = format!("the window titled \"Apply: {ROLE}\"");
+    let tasks = [
+        format!("Bring {window} to the front."),
+        format!("Press the End key in {window}."),
+    ];
+    writeln!(input, "{}", tasks[0]).unwrap();
+    let output = BufReader::new(child.stdout.take().unwrap());
+    for line in output.lines().map_while(Result::ok) {
+        println!("{line}");
+        said += &format!("{line}\n");
+        if line.contains(" turns · ") {
+            ended += 1;
+            // At once, while Claude may still be rounding off.
+            let next = tasks.get(ended).map_or("exit", String::as_str);
+            writeln!(input, "{next}").unwrap();
+        }
+    }
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(ended, 2, "both tasks ended");
+    let quick = said.matches(" · 1 turns · ").count();
+    assert!(quick >= 1, "neither took a single turn");
+    assert!(!said.contains('✗') && !said.contains("    ! "), "{said}");
 }

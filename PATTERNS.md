@@ -37,7 +37,27 @@ slower and dearer, and old screens mislead.**
 Therefore: start each item of a loop with an empty conversation. Carry forward
 only two small things on disk: what the user prefers, and what has been finished.
 
-Completed by 3 The ledger, 11 House rules.
+Completed by 2a A running start, 2b The trodden path, 3 The ledger, 11 House rules.
+
+## 2a. A running start ★★
+
+**The model is asked first and the page is opened second, so the first turn is
+spent on saying "open it".**
+
+Therefore: when an item names its own page, open and read that page while the model
+is still waking, and hand it the task and the page together.
+
+## 2b. The trodden path ★★
+
+**A fresh desk forgets the way as well as the clutter. But a way that is followed
+blindly walks into whatever has changed.**
+
+Therefore: when an item is done, keep the names of the steps that got there, and
+what the drop-downs offered. Never the answers: those are the user's, and belong to
+the next item, not the last. Give the path to the model as advice. Let it take the
+whole route in one breath, and let 4, 9 and 12a stop it where the page has changed.
+
+Completed by 4 One breath, 9 Proof of touch, 12a No surprises at the threshold.
 
 ## 3. The ledger ★★
 
@@ -52,7 +72,8 @@ uncertain and left to the user, never repeated blindly.
 **The model can see several moves ahead, but is made to stop after each one.**
 
 Therefore: take a list of steps in one call, run them without returning, and stop
-at the first that does not do what it should.
+at the first that does not do what it should. If nothing needs reading back, the
+closing word travels with the last step.
 
 Completed by 9 Proof of touch.
 
@@ -62,6 +83,11 @@ Completed by 9 Proof of touch.
 
 Therefore: accept the whole form as labels and values. Find each field by its
 label, set it directly, read it back, and report only the ones that did not take.
+When a choice does not exist, report all that do, for half a list misleads.
+
+Reading back proves what the screen shows, not what the page knows. Rich text boxes
+can show words that their page never heard of, so whatever holds several lines is
+typed by key.
 
 Completed by 9 Proof of touch.
 
@@ -139,7 +165,16 @@ the answer be "once", "always, here" or "no". Remember "always" by place and by
 act, and let only the user's own hand give it. If nobody answers, that is a no.
 Never ask about, or send, a form that still has a hole in it.
 
-Completed by 13 One hand on the wheel.
+Completed by 12a No surprises at the threshold, 13 One hand on the wheel.
+
+## 12a. No surprises at the threshold ★★
+
+**Going fast means pressing Submit on a page the model has not read. An answer can
+bring up a new question, and the site may not insist on it.**
+
+Therefore: just before the final press, look for any question the model has neither
+been told of nor answered. If there is one, do not press: show it. In the same way,
+proof that something was sent must be new since the press.
 
 ## 13. One hand on the wheel ★
 
@@ -208,29 +243,40 @@ it by hand. That has not yet been seen to work by itself.
 Still conjecture: reading only the changed part of a picture (from 10), and
 acting while the user is still talking.
 
-**v3, the plan.** Measured first, on the form above, 11.3 s:
+**v3.** Measured first, on the form above, 11.3 s:
 
-| Where the time goes | |
+| Where the time went | |
 | --- | --- |
 | Each turn, before the model says anything | about 1.0 s, four times |
 | The model writing a page of answers | 0.5 to 0.7 s, twice |
 | Acting, of which the page's own delays are 1.8 s | 4.3 s |
 
-So turns are the cost, not words. Conjectures to build and test:
+Turns were the cost, not words. So 2a, 2b and the closing word of 4 were built to
+remove turns, and 12a to make that safe. A second practice site was built the way
+hosted forms are: in a frame, with searching drop-downs, yes and no as plain
+buttons, rich text boxes, a question that appears because of an answer, and a box
+ticked in advance. Lists of ten addresses, all twenty submitted exactly and once:
 
-- **A running start** (completes 2). The program can open an item's page and read
-  it before the model is asked anything. Saves the first turn.
-- **The trodden path** (completes 2, 4). The tenth form on a site is like the first.
-  Keep the names of the steps that worked there, never the answers, so that the
-  model can say the whole route in one breath.
-- **The last word rides along** (completes 4). If the last act proves the job done,
-  the closing remark can travel with it.
-- **No surprises at the threshold** (completes 12). The paths above mean pressing
-  Submit on a page the model has not read. So nothing is sent while the form holds
-  a question the model has neither seen nor answered.
-- **A second practice ground**, built the way real sites build forms: a frame,
-  drop-downs that are not drop-downs, yes and no as plain buttons, a question
-  that appears because of an answer, a box ticked in advance.
+| | First on a site | Once the path is known |
+| --- | --- | --- |
+| Two-page form | 12.3 s, 3 turns, 9.7k tokens | median 9.0 s, 1 turn, 2.9k tokens |
+| Hosted form, 15 questions | 14.3 s, 4 turns, 14.8k tokens | median 8.3 s, 1 turn, 3.1k tokens |
+
+The last column leaves out each site's second item, which on the hosted form still
+took 2 turns. One application by itself, with no list, is as quick as before.
+
+What the measurements changed:
+
+- **The second site found what the first could not.** v2 could not fill it at all,
+  and failed silently in one place: a rich text box showed the answer, read back
+  correctly, and submitted nothing. Hence the new end of 5.
+- **Half a list was worse than none.** Told that a drop-down offered only "Male",
+  because the rest was scrolled out of its sight, the model once left the question
+  blank. Lists are now read whole, and what they offer is kept with the path.
+- **12a earned its place at once.** In trials the model twice forgot a question that
+  only appears after another is answered. Both times it was stopped and shown.
+- **What replaced the form was out of sight**, above where the page had been scrolled
+  to. If next to nothing is in view, the pilot now looks beyond it.
 
 Measured and left out: **acting while the model is still writing.** It would save
 half a second a page, and two parties would have to agree on which steps were
