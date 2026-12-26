@@ -243,10 +243,21 @@ impl Ui {
     fn gather_now(&self) -> (HWND, Vec<(Vec<i32>, Control)>) {
         let window = unsafe { GetForegroundWindow() };
         let mut all = Vec::new();
-        for root in std::iter::once(window).chain(desktop::popups(window)) {
-            if let Ok(element) = unsafe { self.uia.ElementFromHandle(root) } {
-                all.extend(self.fetch(&element).unwrap_or_default());
+        let fetch = |root: HWND| {
+            let element = unsafe { self.uia.ElementFromHandle(root) };
+            element.and_then(|e| self.fetch(&e)).unwrap_or_default()
+        };
+        // In the middle of a redraw Windows may answer with nothing at all.
+        // That is a failure to look, not an empty screen.
+        for _ in 0..8 {
+            all = fetch(window);
+            if !all.is_empty() {
+                break;
             }
+            sleep(Duration::from_millis(40));
+        }
+        for popup in desktop::popups(window) {
+            all.extend(fetch(popup));
         }
         (window, all)
     }
@@ -544,14 +555,24 @@ impl Ui {
         }
         // Still, in view, and on top. Things in the way are often just leaving.
         let start = Instant::now();
+        let mut nudged = false;
+        let mut proofs = 0;
         let (x, y) = loop {
             sleep(Duration::from_millis(16));
             let next = self.find_again(id)?;
             let still = next.rect == control.rect && next.visible;
             control = next;
             let (x, y) = control.center();
-            if still && self.lands_on(&control, x, y) {
+            // Browsers answer the first time from a rough sketch and look
+            // properly in the background, so only a repeated answer counts.
+            proofs = if still && self.lands_on(&control, x, y) { proofs + 1 } else { 0 };
+            if proofs == 3 {
                 return Ok((x, y));
+            }
+            // It may be only half in view, with its middle past the edge.
+            if !nudged && start.elapsed() > Duration::from_millis(200) {
+                nudged = true;
+                scroll_to(&control);
             }
             if start.elapsed() > Duration::from_millis(1000) {
                 if still {
@@ -588,8 +609,18 @@ impl Ui {
             if above.iter().any(|e| same(e, &control.handle)) {
                 return true;
             }
+            // Neighbours share a small wrapper. Sharing the page means nothing:
+            // so does whatever is covering it.
+            let snug = |e: &IUIAutomationElement| {
+                let r = e.CurrentBoundingRectangle().unwrap_or_default();
+                let page = e.CurrentControlType().is_ok_and(|t| t == UIA_DocumentControlTypeId);
+                !page && r.right - r.left <= 600 && r.bottom - r.top <= 90
+            };
             let around = up(&control.handle, 2);
-            around[1..].iter().any(|e| above[..above.len().min(3)].iter().any(|h| same(e, h)))
+            around[1..]
+                .iter()
+                .filter(|e| snug(e))
+                .any(|e| above[..above.len().min(3)].iter().any(|h| same(e, h)))
         }
     }
 

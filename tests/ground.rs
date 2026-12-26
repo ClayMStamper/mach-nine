@@ -103,3 +103,231 @@ fn whole_application(query: &str) {
 fn smoke_a_whole_application() {
     whole_application("");
 }
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_page_with_an_endless_advert_is_still_ready() {
+    whole_application("ad");
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_slow_page_is_waited_for() {
+    whole_application("slow=3000&load=2500");
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_banner_in_the_way_stops_a_click_until_it_is_dismissed() {
+    let (site, _browser, mut tools) = at("cover", true);
+    tools.act(json!([{"do": "wait", "text": "Reject all"}]));
+    let through = press(&mut tools, "Next");
+    assert!(through.failed && through.text.contains("covered"), "{}", through.text);
+    drop((site, _browser, tools));
+    whole_application("cover");
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_button_that_moves_is_followed() {
+    // The page jumps 160 pixels at a moment that differs from run to run.
+    for delay in [900, 1100, 1300, 1500, 1700] {
+        let (_site, _browser, mut tools) = at(&format!("shift={delay}"), true);
+        let ready = tools.act(json!([{"do": "wait", "text": "LinkedIn URL"}]));
+        let view = tools.see().text;
+        let name = id_of(&view, "\"Full name\"");
+        let next: u32 = id_of(&view, "button \"Next\"").parse().unwrap();
+        assert!(!ready.failed);
+        let mut ok = 0;
+        for i in 0..8 {
+            let r = tools.act(json!([{"do": "fill", "fields": {&name: format!("Ada {i}")}}, {"do": "click", "el": next}]));
+            assert!(!r.failed, "{}", r.text);
+            ok += (r.text.contains("Please complete") || i > 0) as u32;
+        }
+        assert_eq!(ok, 8, "every click reached the button");
+    }
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn nothing_is_submitted_without_a_yes() {
+    let (site, _browser, mut tools) = at("", false);
+    let fields = first_page(&mut tools);
+    assert!(!tools.act(json!([{"do": "fill", "fields": fields}])).failed);
+    press(&mut tools, "Next");
+    let fields = second_page(&mut tools);
+    assert!(!tools.act(json!([{"do": "fill", "fields": fields}])).failed);
+    let sent = press(&mut tools, "Submit application");
+    assert!(sent.failed && sent.text.contains("nobody was there"), "{}", sent.text);
+    // Nor by the keyboard, from the button itself or from a field.
+    let button: u32 = id_of(&tools.see().text, "button \"Submit application\"").parse().unwrap();
+    let around = tools.act(json!([{"do": "key", "text": "shift+tab"}, {"do": "key", "text": "tab"},
+        {"do": "key", "text": "tab"}, {"do": "key", "text": "enter"}]));
+    assert!(around.failed, "{}", around.text);
+    assert!(button > 0 && site.received().is_empty(), "nothing may reach the site");
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn permission_for_one_place_is_not_permission_for_another() {
+    let site = Site::start();
+    let mut tools = Tools::start("jobs.example.com | click | submit application\nmsedge | click | submit application\n");
+    let _browser = Browser::open(&site.url("/apply/7"));
+    while tools.act(json!([{"do": "focus", "text": WINDOW}])).failed {}
+    let fields = first_page(&mut tools);
+    tools.act(json!([{"do": "fill", "fields": fields}]));
+    press(&mut tools, "Next");
+    let fields = second_page(&mut tools);
+    tools.act(json!([{"do": "fill", "fields": fields}]));
+    let sent = press(&mut tools, "Submit application");
+    assert!(sent.failed && site.received().is_empty(), "{}", sent.text);
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_form_with_a_hole_is_not_submitted() {
+    let (site, _browser, mut tools) = at("", true);
+    let fields = first_page(&mut tools);
+    tools.act(json!([{"do": "fill", "fields": fields}]));
+    press(&mut tools, "Next");
+    second_page(&mut tools);
+    let sent = press(&mut tools, "Submit application");
+    assert!(sent.failed && sent.text.contains("Why do you want"), "{}", sent.text);
+    assert!(site.received().is_empty());
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn wrong_values_are_refused_with_a_reason() {
+    let (_site, _browser, mut tools) = at("", true);
+    first_page(&mut tools);
+    let view = tools.see().text;
+    let try_one = |tools: &mut Tools, label: &str, value: Value, reason: &str| {
+        let id = id_of(&view, label);
+        let r = tools.act(json!([{"do": "fill", "fields": {id: value}}]));
+        assert!(r.failed && r.text.contains(reason), "{label}: {}", r.text);
+    };
+    try_one(&mut tools, "\"Country\"", json!("France"), "offered: Select..., Canada");
+    try_one(&mut tools, "\"Country\"", json!("United"), "no single option");
+    try_one(&mut tools, "\"Location\"", json!("Austin"), "no single option");
+    try_one(&mut tools, "\"Location\"", json!("Paris"), "nothing was offered");
+    try_one(&mut tools, "button \"Resume", json!(r"C:\no\such.pdf"), "there is no file");
+    // One clear meaning is enough.
+    let id = id_of(&view, "\"Country\"");
+    let r = tools.act(json!([{"do": "fill", "fields": {id: "united k"}}]));
+    assert!(!r.failed && r.text.contains("United Kingdom"), "{}", r.text);
+    let r = tools.act(json!([{"do": "click", "el": 99999}]));
+    assert!(r.failed && r.text.contains("there is no"), "{}", r.text);
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn any_text_arrives_exactly() {
+    let (_site, _browser, mut tools) = at("", true);
+    first_page(&mut tools);
+    let id = id_of(&tools.see().text, "\"Full name\"");
+    for text in ["Zoë O'Neil-Śmith", "日本語 テスト", "a  b\u{a0}c", "100% <b>&amp;</b> \"q\"", "👩‍🚀 ok", "{} [] \\ | ~"] {
+        let r = tools.act(json!([{"do": "fill", "fields": {&id: text}}]));
+        assert!(!r.failed, "{text}: {}", r.text);
+        // And by keyboard, over what is there.
+        let el: u32 = id.parse().unwrap();
+        let r = tools.act(json!([{"do": "click", "el": el}, {"do": "key", "text": "ctrl+a"}, {"do": "type", "text": text}]));
+        assert!(!r.failed, "{text}: {}", r.text);
+    }
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_control_from_a_page_that_is_gone_is_not_pressed() {
+    let (_site, _browser, mut tools) = at("", true);
+    let fields = first_page(&mut tools);
+    let next: u32 = id_of(&tools.see().text, "button \"Next\"").parse().unwrap();
+    let r = tools.act(json!([{"do": "fill", "fields": fields}, {"do": "click", "el": next},
+        {"do": "wait", "text": "Submit application"}, {"do": "click", "el": next}]));
+    assert!(r.failed && r.text.contains("did 3/4") && r.text.contains("gone"), "{}", r.text);
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_new_line_never_sends_and_enter_asks_first() {
+    let site = Site::start();
+    let mut tools = Tools::start("");
+    let _browser = Browser::open(&site.url("/chat"));
+    while tools.act(json!([{"do": "focus", "text": "Practice chat"}])).failed {}
+    let view = tools.see().text;
+    let id: u32 = id_of(&view, "\"Message\"").parse().unwrap();
+    let r = tools.act(json!([{"do": "type", "el": id, "text": "first line\nsecond line"}]));
+    assert!(!r.failed && site.received().is_empty(), "{}", r.text);
+    let r = tools.act(json!([{"do": "key", "text": "enter"}]));
+    assert!(r.failed && site.received().is_empty(), "{}", r.text);
+    let place = format!("127.0.0.1:{} | enter | send message\n", site.port);
+    std::fs::write(tools.home.join("allowed.txt"), place).unwrap();
+    // Permission given: it sends once, and the wait outlasts the whole answer.
+    let start = Instant::now();
+    let r = tools.act(json!([{"do": "click", "el": id}, {"do": "key", "text": "enter"},
+        {"do": "wait", "text": "Stop response", "gone": true}]));
+    assert!(!r.failed && r.text.contains("work is now finished"), "{:?} {}", start.elapsed(), r.text);
+    let received = site.received();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].1["text"], "first line\nsecond line");
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn stopping_stops_at_once() {
+    let (_site, _browser, mut tools) = at("", true);
+    let turn = tools.home.join("turn");
+    let stop = turn.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        std::fs::remove_file(stop).unwrap();
+    });
+    let r = tools.act(json!([{"do": "wait", "text": "never appears", "ms": 60000}, {"do": "key", "text": "tab"}]));
+    assert!(r.failed && r.text.contains("took over") && r.text.contains("did 0/2"), "{}", r.text);
+    assert!(r.took < Duration::from_secs(2), "{:?}", r.took);
+    // The tail of a stopped batch must not wake up in the next turn.
+    std::fs::write(&turn, "2").unwrap();
+    assert!(!tools.act(json!([{"do": "wait"}])).failed);
+}
+
+/// Keeps a copy of the screen using only what the tools report, the way the
+/// model has to, and checks it against the real thing.
+#[test]
+#[ignore = "drives the desktop"]
+fn changes_add_up_to_the_whole_screen() {
+    let (_site, _browser, mut tools) = at("", true);
+    let fields = first_page(&mut tools);
+    let mut known = std::collections::BTreeMap::new();
+    let learn = |known: &mut std::collections::BTreeMap<u32, String>, text: &str| {
+        if !text.contains("changes since") && !text.contains("nothing changed") {
+            known.clear();
+        }
+        for line in text.lines() {
+            if let Some(gone) = line.strip_prefix("gone: ") {
+                for range in gone.split(' ') {
+                    let (a, b) = range.split_once('-').unwrap_or((range, range));
+                    (a.parse::<u32>().unwrap()..=b.parse().unwrap()).for_each(|i| drop(known.remove(&i)));
+                }
+            }
+            let line = line.trim_start_matches(['+', '~', ' ']);
+            if let Some((id, rest)) = line.strip_prefix('[').and_then(|l| l.split_once("] ")) {
+                known.insert(id.parse().unwrap(), rest.to_string());
+            }
+        }
+    };
+    learn(&mut known, &tools.see().text);
+    for (id, value) in fields.as_object().unwrap() {
+        let r = tools.act(json!([{"do": "fill", "fields": {id: value}}]));
+        learn(&mut known, &r.text);
+        let mut whole = std::collections::BTreeMap::new();
+        learn(&mut whole, &tools.see().text);
+        assert_eq!(known, whole, "after filling {id}");
+    }
+    let view = tools.see().text;
+    let next: u32 = id_of(&view, "button \"Next\"").parse().unwrap();
+    let r = tools.act(json!([{"do": "click", "el": next}, {"do": "wait", "text": "Submit application"}]));
+    learn(&mut known, &r.text);
+    let mut whole = std::collections::BTreeMap::new();
+    learn(&mut whole, &tools.see().text);
+    assert_eq!(known, whole, "after changing page");
+}
