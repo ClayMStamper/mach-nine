@@ -12,7 +12,10 @@ use std::process::Command;
 use std::time::Duration;
 
 fn setting(name: &str, otherwise: u64) -> u64 {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(otherwise)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(otherwise)
 }
 
 struct Chance(u64);
@@ -40,8 +43,16 @@ struct Town {
 }
 
 const TITLES: &[&str] = &[
-    "Ledger 1", "Ledger 10", "Ledger 11", "Größe & Gewicht", "設定", "Quarterly report (draft)",
-    "Report", "a+b=c", "50% off", "\u{1f389} Party plans",
+    "Ledger 1",
+    "Ledger 10",
+    "Ledger 11",
+    "Größe & Gewicht",
+    "設定",
+    "Quarterly report (draft)",
+    "Report",
+    "a+b=c",
+    "50% off",
+    "\u{1f389} Party plans",
 ];
 
 fn town(tools: &mut Tools) -> Town {
@@ -49,31 +60,59 @@ fn town(tools: &mut Tools) -> Town {
     let desk = Desk::clear(&["CabinetWClass", "title:Calculator"]);
     let site = Site::start();
     let page = |i: usize| {
-        site.url(&format!("/desk/{}/{}", for_address(TITLES[i]), for_address(&format!("The word here is zebra{i:02}x"))))
+        site.url(&format!(
+            "/desk/{}/{}",
+            for_address(TITLES[i]),
+            for_address(&format!("The word here is zebra{i:02}x"))
+        ))
     };
-    let halves = [(0..5).map(page).collect::<Vec<_>>(), (5..10).map(page).collect()];
+    let halves = [
+        (0..5).map(page).collect::<Vec<_>>(),
+        (5..10).map(page).collect(),
+    ];
     let browsers: Vec<Browser> = halves.iter().map(|h| Browser::with_tabs(h)).collect();
     let mut places: Vec<Place> = TITLES
         .iter()
         .enumerate()
-        .map(|(i, t)| Place { title: t.to_string(), words: format!("zebra{i:02}x") })
+        .map(|(i, t)| Place {
+            title: t.to_string(),
+            words: format!("zebra{i:02}x"),
+        })
         .collect();
     let folder = tools.home.join("roamfolder");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("giraffe-list.txt"), "a list").unwrap();
     Command::new("explorer").arg(&folder).spawn().unwrap();
-    places.push(Place { title: "roamfolder".into(), words: "giraffe-list".into() });
-    let _ = Command::new("cmd").args(["/c", "start", "calculator:"]).status();
-    places.push(Place { title: "Calculator".into(), words: "Display is".into() });
+    places.push(Place {
+        title: "roamfolder".into(),
+        words: "giraffe-list".into(),
+    });
+    let _ = Command::new("cmd")
+        .args(["/c", "start", "calculator:"])
+        .status();
+    places.push(Place {
+        title: "Calculator".into(),
+        words: "Display is".into(),
+    });
     for place in &places {
         tools.go_to(&place.title);
     }
-    Town { places, _site: site, _browsers: browsers, _desk: desk }
+    Town {
+        places,
+        _site: site,
+        _browsers: browsers,
+        _desk: desk,
+    }
 }
 
 fn go_and_read(tools: &mut Tools, place: &Place) -> Reply {
     let r = tools.act(json!([{"do": "focus", "text": place.title}, {"do": "read"}]));
-    assert!(!r.failed && r.text.contains(&place.words), "going to {:?}: {}", place.title, r.text);
+    assert!(
+        !r.failed && r.text.contains(&place.words),
+        "going to {:?}: {}",
+        place.title,
+        r.text
+    );
     r
 }
 
@@ -91,8 +130,13 @@ fn any_tab_of_any_window_is_one_step_away() {
         times.push(go_and_read(&mut tools, place).took.as_millis());
     }
     times.sort();
-    println!("{} moves, median {} ms, 95% {} ms, most {} ms", times.len(), times[times.len() / 2],
-        times[times.len() * 95 / 100], times[times.len() - 1]);
+    println!(
+        "{} moves, median {} ms, 95% {} ms, most {} ms",
+        times.len(),
+        times[times.len() / 2],
+        times[times.len() * 95 / 100],
+        times[times.len() - 1]
+    );
     assert!(times[times.len() / 2] < 900, "{times:?}");
 }
 
@@ -101,16 +145,39 @@ fn any_tab_of_any_window_is_one_step_away() {
 fn one_call_goes_through_them_all() {
     let mut tools = Tools::start("");
     let town = town(&mut tools);
-    let steps: Vec<Value> = town.places.iter().flat_map(|p| [json!({"do": "focus", "text": p.title}), json!({"do": "read"})]).collect();
+    let steps: Vec<Value> = town
+        .places
+        .iter()
+        .flat_map(|p| {
+            [
+                json!({"do": "focus", "text": p.title}),
+                json!({"do": "read"}),
+            ]
+        })
+        .collect();
     let r = tools.act(json!(steps));
     assert!(!r.failed, "{}", r.text);
     // In the order they were asked for.
-    let found: Vec<usize> = town.places.iter().map(|p| r.text.find(&p.words).expect(&p.words)).collect();
+    let found: Vec<usize> = town
+        .places
+        .iter()
+        .map(|p| r.text.find(&p.words).expect(&p.words))
+        .collect();
     assert!(found.is_sorted(), "{found:?}");
-    println!("{} places in {:?}, {} characters", found.len(), r.took, r.text.len());
+    println!(
+        "{} places in {:?}, {} characters",
+        found.len(),
+        r.took,
+        r.text.len()
+    );
     // Only what was looked for, when that is all that is wanted.
-    let r = tools.act(json!([{"do": "focus", "text": "Report"}, {"do": "read", "text": "zebra06x"}]));
-    assert!(!r.failed && r.text.contains("zebra06x") && !r.text.contains("Keep"), "{}", r.text);
+    let r =
+        tools.act(json!([{"do": "focus", "text": "Report"}, {"do": "read", "text": "zebra06x"}]));
+    assert!(
+        !r.failed && r.text.contains("zebra06x") && !r.text.contains("Keep"),
+        "{}",
+        r.text
+    );
 }
 
 #[test]
@@ -120,19 +187,34 @@ fn a_window_put_away_comes_back_and_one_that_is_gone_is_said_to_be() {
     use windows::Win32::UI::WindowsAndMessaging::*;
     let mut tools = Tools::start("");
     let town = town(&mut tools);
-    let folder = windows().into_iter().find(|w| w.class == "CabinetWClass" && w.title.contains("roamfolder")).unwrap();
+    let folder = windows()
+        .into_iter()
+        .find(|w| w.class == "CabinetWClass" && w.title.contains("roamfolder"))
+        .unwrap();
     let handle = HWND(folder.handle as *mut _);
     for how in [SW_MINIMIZE, SW_MAXIMIZE, SW_MINIMIZE] {
         let _ = unsafe { ShowWindow(handle, how) };
         std::thread::sleep(Duration::from_millis(300));
-        let place = town.places.iter().find(|p| p.title == "roamfolder").unwrap();
+        let place = town
+            .places
+            .iter()
+            .find(|p| p.title == "roamfolder")
+            .unwrap();
         go_and_read(&mut tools, place);
     }
     let _ = unsafe { PostMessageW(Some(handle), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     std::thread::sleep(Duration::from_millis(600));
-    let r = tools.act(json!([{"do": "focus", "text": "roamfolder"}, {"do": "type", "text": "oops"}]));
+    let r =
+        tools.act(json!([{"do": "focus", "text": "roamfolder"}, {"do": "type", "text": "oops"}]));
     // Said, with what there is instead, and nothing typed anywhere.
-    assert!(r.failed && r.text.contains("did 0/2") && r.text.contains("no window or tab") && r.text.contains("Ledger 10"), "{}", r.text);
+    assert!(
+        r.failed
+            && r.text.contains("did 0/2")
+            && r.text.contains("no window or tab")
+            && r.text.contains("Ledger 10"),
+        "{}",
+        r.text
+    );
 }
 
 #[test]
@@ -150,12 +232,20 @@ fn what_is_typed_goes_where_it_was_sent_and_stays_there() {
     assert!(!r.failed, "{}", r.text);
     for (i, title) in TITLES.iter().enumerate().rev() {
         let r = tools.act(json!([{"do": "focus", "text": title}, {"do": "read"}]));
-        assert!(r.text.contains(&format!("note {i} é")), "{title}: {}", r.text);
+        assert!(
+            r.text.contains(&format!("note {i} é")),
+            "{title}: {}",
+            r.text
+        );
     }
     // And sums in between.
     let r = tools.act(json!([{"do": "focus", "text": "Calculator"}, {"do": "key", "text": "escape"}, {"do": "type", "text": "47*89="},
         {"do": "focus", "text": "Ledger 10"}, {"do": "focus", "text": "Calculator"}, {"do": "read"}]));
-    assert!(!r.failed && r.text.replace(',', "").contains("4183"), "{}", r.text);
+    assert!(
+        !r.failed && r.text.replace(',', "").contains("4183"),
+        "{}",
+        r.text
+    );
     drop(town);
 }
 
@@ -170,9 +260,16 @@ fn another_window_of_the_same_program_gets_no_input_either() {
     // Somebody else brings up the other browser window.
     let mut other = Tools::start("");
     other.go_to(&town.places[7].title);
-    for step in [json!({"do": "type", "text": "9"}), json!({"do": "key", "text": "9"})] {
+    for step in [
+        json!({"do": "type", "text": "9"}),
+        json!({"do": "key", "text": "9"}),
+    ] {
         let r = tools.act(json!([step]));
-        assert!(r.failed && r.text.contains("another window of msedge"), "{}", r.text);
+        assert!(
+            r.failed && r.text.contains("another window of msedge"),
+            "{}",
+            r.text
+        );
         // Having seen it, the same input is meant for it. So go back first.
         go_and_read(&mut tools, &town.places[0]);
         assert_eq!(unsafe { GetForegroundWindow() }.0 as isize, mine);
@@ -194,13 +291,36 @@ fn a_text_editor_is_a_field_like_any_other() {
     let r = tools.act(json!([{"do": "key", "text": "ctrl+end"}, {"do": "type", "text": "\nsecond line, 漢字 🎉"}, {"do": "key", "text": "ctrl+s"}]));
     assert!(!r.failed, "{}", r.text);
     std::thread::sleep(Duration::from_millis(500));
-    let saved = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n").replace('\r', "\n");
+    let saved = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     // Only our own tab: whatever else Notepad had open is not ours.
-    let front = windows().into_iter().find(|w| w.class == "Notepad").unwrap();
+    let front = windows()
+        .into_iter()
+        .find(|w| w.class == "Notepad")
+        .unwrap();
     assert!(front.title.contains("mach9-roam-note"), "{}", front.title);
     tools.act(json!([{"do": "focus", "text": "mach9-roam-note"}, {"do": "key", "text": "ctrl+w"}]));
     drop(desk);
     assert_eq!(saved, "The word here is okapi77\nsecond line, 漢字 🎉");
+}
+
+/// The browser around a page asks nothing, though it has a field of its own.
+#[test]
+#[ignore = "drives the desktop"]
+fn an_address_bar_is_not_a_question_on_the_page() {
+    let site = Site::start();
+    let mut tools = Tools::start(&format!("127.0.0.1:{} | click | save codes\n", site.port));
+    let _browser = Browser::with_tabs(&[site.url("/desk/One/two"), site.url("/collect/Elm")]);
+    tools.go_to("Collected codes");
+    let r = tools.act(json!([{"do": "focus", "text": "One"}, {"do": "read"}, {"do": "focus", "text": "Collected codes"}, {"do": "read"},
+        {"do": "fill", "fields": {"Elm code": "1234"}}, {"do": "click", "el": "Save codes", "confirm": "save"}, {"do": "wait", "text": "Codes saved"}]));
+    assert!(!r.failed, "{}", r.text);
+    assert_eq!(
+        site.received(),
+        [("codes".to_string(), json!({"Elm": "1234"}))]
+    );
 }
 
 /// The whole loop with Claude in it: codes are scattered over tabs of two
@@ -213,19 +333,41 @@ fn claude_gathers_what_is_scattered() {
     for run in 0..runs {
         let seed = setting("MACH9_SEED", 1) + run;
         let mut chance = Chance(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-        let mut names = vec!["Alder", "Birch", "Cedar", "Dogwood", "Elm", "Fir", "Ginkgo", "Hazel", "Juniper", "Larch"];
+        let mut names = vec![
+            "Alder", "Birch", "Cedar", "Dogwood", "Elm", "Fir", "Ginkgo", "Hazel", "Juniper",
+            "Larch",
+        ];
         while names.len() > 6 {
             names.remove(chance.below(names.len()));
         }
         for i in (1..names.len()).rev() {
             names.swap(i, chance.below(i + 1));
         }
-        let codes: Vec<String> = names.iter().map(|_| (1000 + chance.below(9000)).to_string()).collect();
+        let codes: Vec<String> = names
+            .iter()
+            .map(|_| (1000 + chance.below(9000)).to_string())
+            .collect();
         let stage = Stage::new(json!([]));
         let desk = Desk::clear(&["CabinetWClass"]);
         let site = Site::start();
-        let page = |i: usize| site.url(&format!("/desk/{}/{}", names[i], for_address(&format!("The {} code is {}.", names[i], codes[i]))));
-        let form = names.iter().map(|n| for_address(n)).collect::<Vec<_>>().join("/");
+        // Claude asks before it saves anything. This is the yes to that.
+        std::fs::write(
+            stage.home.join("allowed.txt"),
+            format!("127.0.0.1:{} | click | save codes\n", site.port),
+        )
+        .unwrap();
+        let page = |i: usize| {
+            site.url(&format!(
+                "/desk/{}/{}",
+                names[i],
+                for_address(&format!("The {} code is {}.", names[i], codes[i]))
+            ))
+        };
+        let form = names
+            .iter()
+            .map(|n| for_address(n))
+            .collect::<Vec<_>>()
+            .join("/");
         let first = Browser::with_tabs(&[page(0), page(1), page(2)]);
         let second = Browser::with_tabs(&[page(3), site.url(&format!("/collect/{form}")), page(4)]);
         let folder = stage.home.join(names[5]);
@@ -237,12 +379,22 @@ fn claude_gathers_what_is_scattered() {
             "Six codes are on screen in different places. {} each have a browser tab of that name, in one of two windows. \
              The code for {} is in the name of the file in the folder window of that name. Enter all six in the tab \"Collected codes\" \
              and press Save codes. These are local practice pages.",
-            names[..5].join(", "), names[5]);
+            names[..5].join(", "),
+            names[5]
+        );
         let start = std::time::Instant::now();
         let mut command = stage.command(&[&task]);
-        let output = command.env_remove("MACH9_CLAUDE").stdin(std::process::Stdio::null()).output().unwrap();
+        let output = command
+            .env_remove("MACH9_CLAUDE")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
         let took = start.elapsed().as_secs_f32();
-        let want: serde_json::Map<String, Value> = names.iter().zip(&codes).map(|(n, c)| (n.to_string(), json!(c))).collect();
+        let want: serde_json::Map<String, Value> = names
+            .iter()
+            .zip(&codes)
+            .map(|(n, c)| (n.to_string(), json!(c)))
+            .collect();
         let received = site.received();
         let ok = received.len() == 1 && received[0].1 == Value::Object(want.clone());
         exact += ok as u64;
@@ -251,10 +403,24 @@ fn claude_gathers_what_is_scattered() {
         if !ok {
             println!("wanted {want:?}\nreceived {received:?}");
         }
-        let summary = text.lines().rev().find(|l| l.contains(" turns ")).unwrap_or("").trim().to_string();
-        let log = std::fs::OpenOptions::new().create(true).append(true).open("tests/bench-roam.tsv");
+        let summary = text
+            .lines()
+            .rev()
+            .find(|l| l.contains(" turns "))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("tests/bench-roam.tsv");
         use std::io::Write;
-        writeln!(log.unwrap(), "{}\t{seed}\t{ok}\t{took:.1}\t{summary}", std::env::var("MACH9_LABEL").unwrap_or("dev".into())).unwrap();
+        writeln!(
+            log.unwrap(),
+            "{}\t{seed}\t{ok}\t{took:.1}\t{summary}",
+            std::env::var("MACH9_LABEL").unwrap_or("dev".into())
+        )
+        .unwrap();
         drop((first, second, desk));
     }
     assert_eq!(exact, runs, "every code has to end up in its place, once");

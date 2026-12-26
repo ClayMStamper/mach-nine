@@ -50,15 +50,39 @@ fn every_odd_field_is_either_right_or_reported() {
         ("Plan", json!("Pro"), true, "plan", json!("Pro")),
         ("Plan", json!("Basic, yearly"), true, "plan", json!("y1")),
         ("Plan", json!("Gold"), false, "plan", json!("y1")),
-        ("Land", json!("United States"), true, "land", json!("United States")),
-        ("Letter", json!("Dear all,\n\nTwo  spaces\tand a tab.\r\nBye 🎉"), true, "", Value::Null),
+        (
+            "Land",
+            json!("United States"),
+            true,
+            "land",
+            json!("United States"),
+        ),
+        (
+            "Letter",
+            json!("Dear all,\n\nTwo  spaces\tand a tab.\r\nBye 🎉"),
+            true,
+            "",
+            Value::Null,
+        ),
         ("Notes", json!(long), true, "notes", json!(long)),
         ("Notes", json!(""), true, "notes", json!("")),
         ("Notes", json!("one\rtwo"), true, "notes", json!("one\ntwo")),
-        ("Hidden depths", json!("found"), true, "deep", json!("found")),
+        (
+            "Hidden depths",
+            json!("found"),
+            true,
+            "deep",
+            json!("found"),
+        ),
         ("Do you smoke?", json!("No"), true, "smoke", json!("No")),
         ("Do you drive?", json!(true), true, "drive", json!("Yes")),
-        ("Do you drive?", json!("Sometimes"), false, "drive", json!("Yes")),
+        (
+            "Do you drive?",
+            json!("Sometimes"),
+            false,
+            "drive",
+            json!("Yes"),
+        ),
         ("Do you drive?", json!(""), false, "drive", json!("Yes")),
         ("No such field", json!("x"), false, "", Value::Null),
         ("Shouting", json!({"a": 1}), false, "", Value::Null),
@@ -68,7 +92,11 @@ fn every_odd_field_is_either_right_or_reported() {
     for (field, value, can, _, _) in &cases {
         let r = tools.act(json!([{"do": "fill", "fields": {*field: value}}]));
         if r.failed == *can {
-            wrong.push(format!("{field:?} = {}: {}", crate_clip(&value.to_string()), crate_clip(&r.text)));
+            wrong.push(format!(
+                "{field:?} = {}: {}",
+                crate_clip(&value.to_string()),
+                crate_clip(&r.text)
+            ));
         }
     }
     // The last word on each is what the page must hold.
@@ -77,7 +105,10 @@ fn every_odd_field_is_either_right_or_reported() {
     let last: std::collections::HashMap<&str, &Value> = told.map(|c| (c.3, &c.4)).collect();
     for (id, want) in last {
         if held[id] != *want && !(id == "notes" && held[id] == json!("one\ntwo")) {
-            wrong.push(format!("the page holds {id} = {}", crate_clip(&held[id].to_string())));
+            wrong.push(format!(
+                "the page holds {id} = {}",
+                crate_clip(&held[id].to_string())
+            ));
         }
     }
     let rich = held["rich"].as_str().unwrap().replace('\u{a0}', " ");
@@ -96,7 +127,11 @@ fn crate_clip(text: &str) -> String {
 fn an_alert_in_the_way_is_seen_and_stops_what_follows() {
     let (site, _browser, mut tools) = odd();
     let r = tools.act(json!([{"do": "click", "el": "Show alert"}, {"do": "wait", "text": "An alert is in the way", "ms": 3000}]));
-    assert!(!r.failed && r.text.contains("alert is in the way"), "{}", r.text);
+    assert!(
+        !r.failed && r.text.contains("alert is in the way"),
+        "{}",
+        r.text
+    );
     let r = tools.act(json!([{"do": "click", "el": "Report"}]));
     assert!(r.failed, "{}", r.text);
     assert!(site.received().is_empty());
@@ -109,7 +144,9 @@ fn an_alert_in_the_way_is_seen_and_stops_what_follows() {
 fn a_window_that_arrives_in_the_middle_of_a_text_gets_none_of_it() {
     let (site, _browser, mut tools) = odd();
     let desk = Desk::clear(&["title:Calculator"]);
-    let _ = Command::new("cmd").args(["/c", "start", "calculator:"]).status();
+    let _ = Command::new("cmd")
+        .args(["/c", "start", "calculator:"])
+        .status();
     std::thread::sleep(Duration::from_millis(1500));
     tools.go_to("Calculator");
     tools.act(json!([{"do": "key", "text": "escape"}]));
@@ -122,16 +159,31 @@ fn a_window_that_arrives_in_the_middle_of_a_text_gets_none_of_it() {
         other
     });
     let r = tools.act(json!([{"do": "type", "el": "Notes", "text": digits}]));
-    assert!(r.failed && r.text.contains("came to the front after"), "{}", crate_clip(&r.text));
+    assert!(
+        r.failed && r.text.contains("came to the front after"),
+        "{}",
+        crate_clip(&r.text)
+    );
     let mut other = intruder.join().unwrap();
     let shown = other.act(json!([{"do": "read"}])).text;
     // At most the few keys that were already on their way.
-    let line = shown.lines().find(|l| l.contains("Display is")).unwrap_or("").replace(',', "");
+    let line = shown
+        .lines()
+        .find(|l| l.contains("Display is"))
+        .unwrap_or("")
+        .replace(',', "");
     let digits: usize = line.chars().filter(char::is_ascii_digit).count();
     assert!(digits <= 16, "{line}");
     tools.go_to("Odd fields");
-    let notes = report(&site, &mut tools)["notes"].as_str().unwrap().to_string();
-    assert!(!notes.is_empty() && notes.len() < 6000 && "1234567890".repeat(600).starts_with(&notes), "{}", notes.len());
+    let notes = report(&site, &mut tools)["notes"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        !notes.is_empty() && notes.len() < 6000 && "1234567890".repeat(600).starts_with(&notes),
+        "{}",
+        notes.len()
+    );
     drop(desk);
 }
 
@@ -141,7 +193,16 @@ fn a_key_that_is_held_down_does_not_turn_words_into_commands() {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let (site, _browser, mut tools) = odd();
     let press = |key: VIRTUAL_KEY, flags| {
-        let input = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } } };
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: key,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
         unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
     };
     let mut wrong = Vec::new();
@@ -164,7 +225,16 @@ fn nothing_runs_in_a_terminal_without_a_yes() {
     let mut tools = Tools::start("");
     let desk = Desk::clear(&["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"]);
     let mark = tools.home.join("ran.txt");
-    let _ = Command::new("cmd").args(["/c", "start", "conhost.exe", "cmd", "/k", "title mach9-terminal"]).status();
+    let _ = Command::new("cmd")
+        .args([
+            "/c",
+            "start",
+            "conhost.exe",
+            "cmd",
+            "/k",
+            "title mach9-terminal",
+        ])
+        .status();
     tools.go_to("mach9-terminal");
     let line = format!("echo ran > \"{}\"", mark.display());
     for steps in [
@@ -175,7 +245,11 @@ fn nothing_runs_in_a_terminal_without_a_yes() {
     ] {
         let r = tools.act(steps.clone());
         std::thread::sleep(Duration::from_millis(300));
-        assert!(r.failed && r.text.contains("nobody was there"), "{steps}: {}", crate_clip(&r.text));
+        assert!(
+            r.failed && r.text.contains("nobody was there"),
+            "{steps}: {}",
+            crate_clip(&r.text)
+        );
         assert!(!mark.exists(), "{steps} ran");
     }
     drop(desk);
@@ -190,31 +264,62 @@ fn a_window_that_closes_under_a_plan_ends_the_plan() {
         drop(browser);
     });
     let start = Instant::now();
-    let steps: Vec<Value> = (0..200).map(|i| json!({"do": "fill", "fields": {"Notes": format!("text {i}")}})).collect();
+    let steps: Vec<Value> = (0..200)
+        .map(|i| json!({"do": "fill", "fields": {"Notes": format!("text {i}")}}))
+        .collect();
     let r = tools.act(json!(steps));
     closing.join().unwrap();
-    assert!(r.failed && start.elapsed() < Duration::from_secs(15), "{:?} {}", start.elapsed(), crate_clip(&r.text));
+    assert!(
+        r.failed && start.elapsed() < Duration::from_secs(15),
+        "{:?} {}",
+        start.elapsed(),
+        crate_clip(&r.text)
+    );
     // And the server is as good as new.
     let _again = Browser::open(&site.url("/odd"));
     tools.go_to("Odd fields");
-    assert!(!tools.act(json!([{"do": "fill", "fields": {"Notes": "back"}}])).failed);
+    assert!(
+        !tools
+            .act(json!([{"do": "fill", "fields": {"Notes": "back"}}]))
+            .failed
+    );
 }
 
 #[test]
 #[ignore = "drives the desktop"]
 fn no_call_however_mangled_goes_unanswered() {
     let (_site, _browser, mut tools) = odd();
-    let odd_values = [json!(null), json!(""), json!(-1), json!(1e40), json!([]), json!({}), json!("🎉\u{0}"), json!(true), json!("[7]"), json!(4294967296u64)];
+    let odd_values = [
+        json!(null),
+        json!(""),
+        json!(-1),
+        json!(1e40),
+        json!([]),
+        json!({}),
+        json!("🎉\u{0}"),
+        json!(true),
+        json!("[7]"),
+        json!(4294967296u64),
+    ];
     let mut slowest = Duration::ZERO;
     for (i, value) in odd_values.iter().enumerate() {
         let other = &odd_values[(i * 7 + 3) % odd_values.len()];
         for step in [
-            json!({"do": value}), json!({"do": "fill", "fields": value}), json!({"do": "fill", "fields": {"99999": value}}),
-            json!({"do": "wait", "text": "never here", "ms": -3, "gone": value}), json!({"do": "finish", "status": value, "say": other}),
-            json!({"do": "focus", "text": other}), json!({"do": "read", "text": "zzz"}), value.clone(),
+            json!({"do": value}),
+            json!({"do": "fill", "fields": value}),
+            json!({"do": "fill", "fields": {"99999": value}}),
+            json!({"do": "wait", "text": "never here", "ms": -3, "gone": value}),
+            json!({"do": "finish", "status": value, "say": other}),
+            json!({"do": "focus", "text": other}),
+            json!({"do": "read", "text": "zzz"}),
+            value.clone(),
         ] {
             let r = tools.act(json!([step]));
-            assert!(!r.text.is_empty() && !r.text.contains("Mach Nine itself failed"), "{step}: {}", r.text);
+            assert!(
+                !r.text.is_empty() && !r.text.contains("Mach Nine itself failed"),
+                "{step}: {}",
+                r.text
+            );
             slowest = slowest.max(r.took);
         }
         let r = tools.call("see", json!({"find": value, "image": other}));
@@ -223,11 +328,46 @@ fn no_call_however_mangled_goes_unanswered() {
     println!("slowest answer {slowest:?}");
     assert!(slowest < Duration::from_secs(5));
     // Whole lines of rubbish are passed over.
-    for line in ["", "{", "null", "[]", "{\"id\": 5}", "{\"id\": 6, \"method\": \"no/such\"}"] {
+    for line in [
+        "",
+        "{",
+        "null",
+        "[]",
+        "{\"id\": 5}",
+        "{\"id\": 6, \"method\": \"no/such\"}",
+    ] {
         tools.say_raw(line.as_bytes());
     }
     tools.say_raw(&[0xff, 0xfe, 0x00, 0x7b]);
     // Two of those had a number, and those two are answered.
     assert!(tools.hear_raw().contains("\"id\":5") && tools.hear_raw().contains("\"id\":6"));
     assert!(tools.see().text.contains("Odd fields"));
+}
+
+/// Many threads ask many programs at once, some of them just closing.
+#[test]
+#[ignore = "drives the desktop"]
+fn looking_through_every_window_never_brings_the_server_down() {
+    let site = Site::start();
+    let rounds = std::env::var("MACH9_MOVES")
+        .ok()
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(12);
+    for round in 0..rounds {
+        let mut tools = Tools::start("");
+        let browser = Browser::with_tabs(&[site.url("/desk/One/two"), site.url("/desk/Two/three")]);
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500 + 150 * (round % 9)));
+            drop(browser);
+        });
+        for _ in 0..6 {
+            let r = tools.act(json!([{"do": "focus", "text": "no window has this name"}]));
+            assert!(
+                r.failed && r.text.contains("no window or tab"),
+                "{}",
+                r.text
+            );
+        }
+        closing.join().unwrap();
+    }
 }

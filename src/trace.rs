@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Instant, SystemTime};
 
 use serde_json::{Value, json};
+use windows::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
 
 struct Box_ {
     file: std::fs::File,
@@ -57,11 +58,36 @@ pub fn start(role: &str) {
     let _ = BOX.set(open());
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        event("panic", json!({"what": info.to_string(),
-            "trace": std::backtrace::Backtrace::force_capture().to_string()}));
+        event(
+            "panic",
+            json!({"what": info.to_string(),
+            "trace": std::backtrace::Backtrace::force_capture().to_string()}),
+        );
         before(info);
     }));
-    event("start", json!({"role": role, "version": env!("CARGO_PKG_VERSION")}));
+    unsafe {
+        SetUnhandledExceptionFilter(Some(crashed));
+    }
+    event(
+        "start",
+        json!({"role": role, "version": env!("CARGO_PKG_VERSION")}),
+    );
+}
+
+/// The last word of a process that Windows is about to end. Where it was, as a
+/// distance from the start of the program, can be looked up in the same build.
+unsafe extern "system" fn crashed(about: *const EXCEPTION_POINTERS) -> i32 {
+    unsafe {
+        let record = &*(*about).ExceptionRecord;
+        let here = crashed as *const () as usize;
+        event(
+            "crash",
+            json!({"code": format!("{:x}", record.ExceptionCode.0),
+            "at": format!("{:x}", record.ExceptionAddress as usize), "this": format!("{here:x}"),
+            "trace": std::backtrace::Backtrace::force_capture().to_string()}),
+        );
+    }
+    0 // go on as if nobody had asked
 }
 
 fn prune(folder: &Path) {
@@ -253,7 +279,12 @@ pub fn percentile(sorted: &[f64], p: f64) -> f64 {
 
 /// Names without the parts that differ each time, so that like is put with like.
 fn sort_of(name: &str) -> &str {
-    name.split(" [").next().unwrap_or(name).split(" \"").next().unwrap_or(name)
+    name.split(" [")
+        .next()
+        .unwrap_or(name)
+        .split(" \"")
+        .next()
+        .unwrap_or(name)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -270,7 +301,11 @@ pub struct Report {
 pub fn report(at: &Path) -> Report {
     let mut events: Vec<(f64, String, Value)> = Vec::new();
     for file in files(at) {
-        let name = file.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        let name = file
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         let who = name.splitn(2, '-').nth(1).unwrap_or("?").to_string();
         let text = std::fs::read(&file).unwrap_or_default();
         for line in String::from_utf8_lossy(&text).lines() {
@@ -298,7 +333,10 @@ pub fn report(at: &Path) -> Report {
             && busy
             && t - before > 1500.0
         {
-            out += &format!("{at:9.3}  {who:<14} … silent for {:.1} s\n", (t - before) / 1000.0);
+            out += &format!(
+                "{at:9.3}  {who:<14} … silent for {:.1} s\n",
+                (t - before) / 1000.0
+            );
         }
         let shown = |v: &Value| {
             let text = match v {
@@ -325,10 +363,13 @@ pub fn report(at: &Path) -> Report {
                 let bad = how["error"].is_string();
                 failures += bad as usize;
                 let mark = if bad { "✗" } else { "└" };
-                out += &format!("{at:9.3}  {who:<14} {mark} {name} {ms:.0} ms {}\n", shown(how));
+                out += &format!(
+                    "{at:9.3}  {who:<14} {mark} {name} {ms:.0} ms {}\n",
+                    shown(how)
+                );
             }
             _ => {
-                failures += (kind == "panic") as usize;
+                failures += matches!(kind, "panic" | "crash") as usize;
                 let mut rest = event.clone();
                 if let Some(rest) = rest.as_object_mut() {
                     rest.remove("t");
@@ -348,16 +389,34 @@ pub fn report(at: &Path) -> Report {
         );
     }
     let mut spans = BTreeMap::new();
-    out += &format!("\n{:<28}{:>7}{:>9}{:>9}{:>9}{:>10}\n", "ms", "times", "median", "95%", "most", "in all");
+    out += &format!(
+        "\n{:<28}{:>7}{:>9}{:>9}{:>9}{:>10}\n",
+        "ms", "times", "median", "95%", "most", "in all"
+    );
     for (name, mut all) in took {
         all.sort_by(f64::total_cmp);
         let sum: f64 = all.iter().sum();
-        let (mid, high, most) = (percentile(&all, 0.5), percentile(&all, 0.95), all[all.len() - 1]);
-        out += &format!("{name:<28}{:>7}{mid:>9.1}{high:>9.1}{most:>9.1}{sum:>10.0}\n", all.len());
+        let (mid, high, most) = (
+            percentile(&all, 0.5),
+            percentile(&all, 0.95),
+            all[all.len() - 1],
+        );
+        out += &format!(
+            "{name:<28}{:>7}{mid:>9.1}{high:>9.1}{most:>9.1}{sum:>10.0}\n",
+            all.len()
+        );
         spans.insert(name, (all.len(), mid, high, most));
     }
-    out += &format!("\n{} events, {failures} failed, {unfinished} unfinished\n", events.len());
-    Report { text: out, spans, failures, unfinished }
+    out += &format!(
+        "\n{} events, {failures} failed, {unfinished} unfinished\n",
+        events.len()
+    );
+    Report {
+        text: out,
+        spans,
+        failures,
+        unfinished,
+    }
 }
 
 /// `mach9 trace [folder or file]`: the latest run, unless told otherwise.
@@ -372,7 +431,8 @@ mod tests {
     use super::*;
 
     fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("mach9-trace-{name}-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("mach9-trace-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         for (name, text) in files {
@@ -383,19 +443,42 @@ mod tests {
 
     #[test]
     fn a_run_that_died_tells_what_it_was_doing() {
-        let folder = folder("died", &[
-            ("0000000000001-10-front.jsonl", "{\"t\":1000,\"k\":\"start\"}\n{\"t\":9000,\"k\":\"told\"}\n"),
-            ("0000000000002-11-mcp.jsonl", concat!(
-                "{\"t\":2000,\"k\":\"begin\",\"id\":1,\"name\":\"call act\",\"about\":{}}\n",
-                "{\"t\":2100,\"k\":\"begin\",\"id\":2,\"name\":\"step fill\"}\n",
-                "{\"t\":6000,\"k\":\"span\",\"name\":\"fill [7]\",\"ms\":12.5}\n",
-                "{\"t\":6100,\"k\":\"end\",\"id\":2,\"name\":\"step fill\",\"ms\":4000,\"how\":{\"error\":\"no\"}}\n",
-                "{\"t\":6200,\"k\":\"beg")),
-        ]);
+        let folder = folder(
+            "died",
+            &[
+                (
+                    "0000000000001-10-front.jsonl",
+                    "{\"t\":1000,\"k\":\"start\"}\n{\"t\":9000,\"k\":\"told\"}\n",
+                ),
+                (
+                    "0000000000002-11-mcp.jsonl",
+                    concat!(
+                        "{\"t\":2000,\"k\":\"begin\",\"id\":1,\"name\":\"call act\",\"about\":{}}\n",
+                        "{\"t\":2100,\"k\":\"begin\",\"id\":2,\"name\":\"step fill\"}\n",
+                        "{\"t\":6000,\"k\":\"span\",\"name\":\"fill [7]\",\"ms\":12.5}\n",
+                        "{\"t\":6100,\"k\":\"end\",\"id\":2,\"name\":\"step fill\",\"ms\":4000,\"how\":{\"error\":\"no\"}}\n",
+                        "{\"t\":6200,\"k\":\"beg"
+                    ),
+                ),
+            ],
+        );
         let report = report(&folder);
-        assert_eq!((report.failures, report.unfinished), (1, 1), "{}", report.text);
-        for part in ["silent for 3.9 s", "UNFINISHED  11-mcp began call act", "✗ step fill 4000 ms"] {
-            assert!(report.text.contains(part), "{part} is not in\n{}", report.text);
+        assert_eq!(
+            (report.failures, report.unfinished),
+            (1, 1),
+            "{}",
+            report.text
+        );
+        for part in [
+            "silent for 3.9 s",
+            "UNFINISHED  11-mcp began call act",
+            "✗ step fill 4000 ms",
+        ] {
+            assert!(
+                report.text.contains(part),
+                "{part} is not in\n{}",
+                report.text
+            );
         }
         assert_eq!(report.spans["fill"], (1, 12.5, 12.5, 12.5));
         let _ = std::fs::remove_dir_all(folder);
@@ -410,7 +493,14 @@ mod tests {
     #[test]
     fn percentiles_are_of_things_that_happened() {
         let all: Vec<f64> = (1..=20).map(f64::from).collect();
-        assert_eq!((percentile(&all, 0.5), percentile(&all, 0.95), percentile(&all, 1.0)), (10.0, 19.0, 20.0));
+        assert_eq!(
+            (
+                percentile(&all, 0.5),
+                percentile(&all, 0.95),
+                percentile(&all, 1.0)
+            ),
+            (10.0, 19.0, 20.0)
+        );
         assert_eq!((percentile(&[], 0.5), percentile(&[3.0], 0.0)), (0.0, 3.0));
     }
 

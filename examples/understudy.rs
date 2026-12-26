@@ -30,7 +30,13 @@ impl Hands {
         let server = &config["mcpServers"]["mach9"];
         let env = server["env"].as_object().unwrap().iter();
         let mut child = Command::new(server["command"].as_str().unwrap())
-            .args(server["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()))
+            .args(
+                server["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|a| a.as_str().unwrap()),
+            )
             .envs(env.map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -87,8 +93,13 @@ fn main() {
         if is_interrupt(&message) {
             continue;
         }
-        let task = message["message"]["content"].as_str().unwrap_or("").to_string();
-        let part = script.iter().find(|p| task.contains(p["when"].as_str().unwrap_or("")));
+        let task = message["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let part = script
+            .iter()
+            .find(|p| task.contains(p["when"].as_str().unwrap_or("")));
         let deeds = part.map_or(Vec::new(), |p| p["do"].as_array().unwrap().clone());
         let tools = if deeds.first().is_some_and(|d| d == "no_tools") {
             json!([])
@@ -103,34 +114,59 @@ fn main() {
             let kind = kind.or(deed.as_str().map(String::from)).unwrap_or_default();
             let about = &deed[kind.as_str()];
             let says = |content: Value| {
-                tell(json!({"type": "assistant", "message": {"id": format!("m{turn}"),
-                    "usage": {"input_tokens": 100}, "content": [content]}}));
+                tell(
+                    json!({"type": "assistant", "message": {"id": format!("m{turn}"),
+                    "usage": {"input_tokens": 100}, "content": [content]}}),
+                );
             };
             match kind.as_str() {
                 "say" => says(json!({"type": "text", "text": about})),
                 "act" | "see" => {
-                    let input = if kind == "act" { json!({"steps": about}) } else { about.clone() };
-                    says(json!({"type": "tool_use", "name": format!("mcp__mach9__{kind}"), "input": input}));
+                    let input = if kind == "act" {
+                        json!({"steps": about})
+                    } else {
+                        about.clone()
+                    };
+                    says(
+                        json!({"type": "tool_use", "name": format!("mcp__mach9__{kind}"), "input": input}),
+                    );
                     let result = hands.call(&kind, input);
-                    tell(json!({"type": "user", "message": {"content": [{"type": "tool_result",
-                        "is_error": result["isError"], "content": result["content"]}]}}));
+                    tell(
+                        json!({"type": "user", "message": {"content": [{"type": "tool_result",
+                        "is_error": result["isError"], "content": result["content"]}]}}),
+                    );
                 }
                 "raw" => println!("{}", about.as_str().unwrap()),
                 "bytes" => {
-                    let bytes: Vec<u8> = about.as_array().unwrap().iter().map(|b| b.as_u64().unwrap() as u8).collect();
+                    let bytes: Vec<u8> = about
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|b| b.as_u64().unwrap() as u8)
+                        .collect();
                     let mut out = std::io::stdout().lock();
                     out.write_all(&bytes).unwrap();
                     out.write_all(b"\n").unwrap();
                 }
-                "big" => says(json!({"type": "text", "text": "x".repeat(about.as_u64().unwrap() as usize)})),
+                "big" => says(
+                    json!({"type": "text", "text": "x".repeat(about.as_u64().unwrap() as usize)}),
+                ),
                 "touch" => {
-                    let folder = config["mcpServers"]["mach9"]["env"]["MACH9_DIR"].as_str().unwrap();
-                    std::fs::write(std::path::Path::new(folder).join(about.as_str().unwrap()), "").unwrap();
+                    let folder = config["mcpServers"]["mach9"]["env"]["MACH9_DIR"]
+                        .as_str()
+                        .unwrap();
+                    std::fs::write(
+                        std::path::Path::new(folder).join(about.as_str().unwrap()),
+                        "",
+                    )
+                    .unwrap();
                 }
                 "wait" | "hang" => {
                     let most = Duration::from_millis(about.as_u64().unwrap_or(600_000));
                     if pause(&messages, most) {
-                        tell(json!({"type": "result", "subtype": "error_during_execution", "is_error": true}));
+                        tell(
+                            json!({"type": "result", "subtype": "error_during_execution", "is_error": true}),
+                        );
                         over = true;
                         break;
                     }
@@ -138,7 +174,9 @@ fn main() {
                 "die" => std::process::exit(about.as_i64().unwrap_or(1) as i32),
                 "error" | "result" => {
                     let bad = kind == "error";
-                    tell(json!({"type": "result", "subtype": "success", "is_error": bad, "result": about}));
+                    tell(
+                        json!({"type": "result", "subtype": "success", "is_error": bad, "result": about}),
+                    );
                     over = true;
                     break;
                 }

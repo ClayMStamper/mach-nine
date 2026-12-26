@@ -463,9 +463,11 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
         // Something that only comes close may be the first of a list that is
         // still loading, with the right one yet to come.
         let now = (option.name.clone(), seen.len());
-        let settled = nearly.as_ref().is_some_and(|(before, since): &(_, Instant)| {
-            *before == now && since.elapsed() > Duration::from_millis(250)
-        });
+        let settled = nearly
+            .as_ref()
+            .is_some_and(|(before, since): &(_, Instant)| {
+                *before == now && since.elapsed() > Duration::from_millis(250)
+            });
         if nearly.as_ref().is_none_or(|(before, _)| *before != now) {
             nearly = Some((now, Instant::now()));
         }
@@ -674,22 +676,51 @@ mod tests {
 
     #[test]
     fn the_order_of_a_list_never_decides_what_is_chosen() {
-        let words = ["Yes", "No", "Yes, with sponsorship", "Not applicable", "Austin, Texas", "Austin, Minnesota",
-            "Austin, Texas, USA", "1-3 years", "10+ years", "C", "C#", "C++", "", "Decline to self-identify"];
+        let words = [
+            "Yes",
+            "No",
+            "Yes, with sponsorship",
+            "Not applicable",
+            "Austin, Texas",
+            "Austin, Minnesota",
+            "Austin, Texas, USA",
+            "1-3 years",
+            "10+ years",
+            "C",
+            "C#",
+            "C++",
+            "",
+            "Decline to self-identify",
+        ];
         crate::chance::often(4000, |c| {
             let mut names: Vec<&str> = words.iter().copied().filter(|_| c.below(2) == 0).collect();
-            let wanted = if c.below(3) == 0 { c.text(4) } else { c.one(&words).to_string() };
+            let wanted = if c.below(3) == 0 {
+                c.text(4)
+            } else {
+                c.one(&words).to_string()
+            };
             let first = meant(&names, &wanted).map(|i| names[i]);
             names.reverse();
-            assert_eq!(meant(&names, &wanted).map(|i| names[i]), first, "{wanted:?} of {names:?}");
+            assert_eq!(
+                meant(&names, &wanted).map(|i| names[i]),
+                first,
+                "{wanted:?} of {names:?}"
+            );
             // What is there word for word is always it.
             if !wanted.trim().is_empty() && names.contains(&wanted.as_str()) {
                 assert_eq!(first, Some(wanted.as_str()));
             }
             // And no is never yes.
-            let says = |s: &str, word: &str| squash(s).split(|c: char| !c.is_alphanumeric()).any(|w| w == word);
+            let says = |s: &str, word: &str| {
+                squash(s)
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|w| w == word)
+            };
             if let Some(first) = first {
-                assert!(!(says(&wanted, "yes") && says(first, "no")) && !(says(&wanted, "no") && says(first, "yes")));
+                assert!(
+                    !(says(&wanted, "yes") && says(first, "no"))
+                        && !(says(&wanted, "no") && says(first, "yes"))
+                );
             }
         });
     }
@@ -700,7 +731,11 @@ mod tests {
             let (a, b) = (c.text(6), c.text(6));
             assert!(took(&a, &a), "{a:?}");
             if took(&a, &b) {
-                let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+                let bare = |s: &str| {
+                    s.chars()
+                        .filter(|c| c.is_alphanumeric())
+                        .collect::<String>()
+                };
                 assert_eq!(bare(&a), bare(&b), "{a:?} {b:?}");
             }
         });
@@ -720,8 +755,20 @@ mod tests {
     fn dates_are_year_first_and_possible() {
         assert_eq!(date("2027-02-01"), Some([2027, 2, 1]));
         assert_eq!(date(" 2028-02-29 "), Some([2028, 2, 29]));
-        for wrong in ["2027-02-29", "2100-02-29", "2027-04-31", "2027-00-10", "2027-01-00", "12027-01-01", "",
-            "02/01/2027", "2027-13-01", "27-02-01", "2027-02", "soon"] {
+        for wrong in [
+            "2027-02-29",
+            "2100-02-29",
+            "2027-04-31",
+            "2027-00-10",
+            "2027-01-00",
+            "12027-01-01",
+            "",
+            "02/01/2027",
+            "2027-13-01",
+            "27-02-01",
+            "2027-02",
+            "soon",
+        ] {
             assert_eq!(date(wrong), None, "{wrong}");
         }
     }

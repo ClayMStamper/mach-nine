@@ -339,7 +339,13 @@ pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> 
     for hook in hooks.into_iter().flatten() {
         let _ = unsafe { UnhookWindowsHookEx(hook) };
     }
-    let last = ["nothing", "a hand on the mouse", "a program's click", "a hand on the keyboard", "a program's key"];
+    let last = [
+        "nothing",
+        "a hand on the mouse",
+        "a program's click",
+        "a hand on the keyboard",
+        "a program's key",
+    ];
     crate::trace::event(
         "asked",
         serde_json::json!({"button": pressed, "ms": start.elapsed().as_millis() as u64,

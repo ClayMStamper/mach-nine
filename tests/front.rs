@@ -25,18 +25,27 @@ fn processes(stage: &Stage, role: &str) -> Vec<u32> {
 }
 
 fn is_running(id: u32) -> bool {
-    let list = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {id}")]).output();
+    let list = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {id}")])
+        .output();
     String::from_utf8_lossy(&list.unwrap().stdout).contains("mach9")
 }
 
 #[test]
 #[ignore = "takes the wheel"]
 fn noise_between_the_lines_is_not_the_end_of_them() {
-    let stage = Stage::new(json!([{"do": [{"raw": "Warning: something"}, {"raw": ""}, {"raw": "{\"half\": "},
+    let stage = Stage::new(
+        json!([{"do": [{"raw": "Warning: something"}, {"raw": ""}, {"raw": "{\"half\": "},
         {"bytes": [255, 254, 0, 200]}, {"raw": "[1, 2]"}, {"raw": "null"}, {"raw": "{\"type\": 7}"},
-        {"raw": "{\"type\": \"assistant\"}"}, {"big": 3_000_000}, finish("done", "All good.")]}]));
+        {"raw": "{\"type\": \"assistant\"}"}, {"big": 3_000_000}, finish("done", "All good.")]}]),
+    );
     let shown = stage.play(&["go"], &[]);
-    assert!(shown.code == 0 && shown.text.contains("All good."), "{}: {:.300}", shown.code, shown.text);
+    assert!(
+        shown.code == 0 && shown.text.contains("All good."),
+        "{}: {:.300}",
+        shown.code,
+        shown.text
+    );
 }
 
 #[test]
@@ -47,14 +56,39 @@ fn a_claude_that_dies_costs_one_item_and_not_the_list() {
         {"do": [finish("ask", "needs you")]}]));
     let list = stage.list("# a comment\none\nbad\n\none\npressed\ntwo\n");
     let shown = stage.play(&["--each", &list, "do {}"], &[]);
-    let ended: Vec<(String, String)> = stage.ledger().into_iter().filter(|(s, _)| s != "started").collect();
-    let want = [("ask", "one"), ("failed", "bad"), ("uncertain", "pressed"), ("ask", "two")];
-    assert_eq!(ended, want.map(|(a, b)| (a.to_string(), b.to_string())), "{}", shown.text);
+    let ended: Vec<(String, String)> = stage
+        .ledger()
+        .into_iter()
+        .filter(|(s, _)| s != "started")
+        .collect();
+    let want = [
+        ("ask", "one"),
+        ("failed", "bad"),
+        ("uncertain", "pressed"),
+        ("ask", "two"),
+    ];
+    assert_eq!(
+        ended,
+        want.map(|(a, b)| (a.to_string(), b.to_string())),
+        "{}",
+        shown.text
+    );
     assert_eq!(shown.code, 1);
     // What may have gone through is not tried again. The rest is.
     let shown = stage.play(&["--each", &list, "do {}"], &[]);
-    assert!(shown.text.contains("? pressed") && shown.text.contains("3 to do"), "{}", shown.text);
-    assert_eq!(stage.ledger().iter().filter(|(s, i)| s == "started" && i == "pressed").count(), 1);
+    assert!(
+        shown.text.contains("? pressed") && shown.text.contains("3 to do"),
+        "{}",
+        shown.text
+    );
+    assert_eq!(
+        stage
+            .ledger()
+            .iter()
+            .filter(|(s, i)| s == "started" && i == "pressed")
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -63,8 +97,17 @@ fn three_failures_in_a_row_end_a_list() {
     let stage = Stage::new(json!([{"do": [{"error": "You have reached your limit"}]}]));
     let list = stage.list("a\nb\nc\nd\ne\n");
     let shown = stage.play(&["--each", &list, "do {}"], &[]);
-    assert_eq!(stage.ledger().iter().filter(|(s, _)| s == "failed").count(), 3, "{}", shown.text);
-    assert!(shown.text.contains("reached your limit") && shown.code == 1, "{}", shown.text);
+    assert_eq!(
+        stage.ledger().iter().filter(|(s, _)| s == "failed").count(),
+        3,
+        "{}",
+        shown.text
+    );
+    assert!(
+        shown.text.contains("reached your limit") && shown.code == 1,
+        "{}",
+        shown.text
+    );
 }
 
 #[test]
@@ -75,7 +118,12 @@ fn a_silent_claude_is_given_up_but_a_long_wait_is_not() {
     stage.env.push(("MACH9_SILENCE_MS".into(), "1500".into()));
     let list = stage.list("silent\npatient\n");
     let shown = stage.play(&["--each", &list, "do {}"], &[]);
-    let ended: Vec<String> = stage.ledger().into_iter().map(|(s, _)| s).filter(|s| s != "started").collect();
+    let ended: Vec<String> = stage
+        .ledger()
+        .into_iter()
+        .map(|(s, _)| s)
+        .filter(|s| s != "started")
+        .collect();
     assert_eq!(ended, ["failed", "ask"], "{}", shown.text);
     assert!(shown.took < Duration::from_secs(15), "{:?}", shown.took);
 }
@@ -85,20 +133,44 @@ fn a_silent_claude_is_given_up_but_a_long_wait_is_not() {
 fn no_claude_or_one_without_hands_is_said_plainly() {
     let mut stage = Stage::new(json!([{"do": ["no_tools"]}]));
     let shown = stage.play(&["go"], &[]);
-    assert!(shown.code == 1 && shown.text.contains("without the desktop tools"), "{}", shown.text);
-    stage.env.push(("MACH9_CLAUDE".into(), "no-such-program".into()));
+    assert!(
+        shown.code == 1 && shown.text.contains("without the desktop tools"),
+        "{}",
+        shown.text
+    );
+    stage
+        .env
+        .push(("MACH9_CLAUDE".into(), "no-such-program".into()));
     let shown = stage.play(&["go"], &[]);
-    assert!(shown.code == 1 && shown.text.contains("Could not start the Claude CLI"), "{}", shown.text);
+    assert!(
+        shown.code == 1 && shown.text.contains("Could not start the Claude CLI"),
+        "{}",
+        shown.text
+    );
     let shown = stage.play(&["--nonsense"], &[]);
-    assert!(shown.code == 2 && shown.text.contains("unknown option"), "{}", shown.text);
+    assert!(
+        shown.code == 2 && shown.text.contains("unknown option"),
+        "{}",
+        shown.text
+    );
 }
 
 #[test]
 #[ignore = "takes the wheel"]
 fn another_claude_takes_over_from_one_that_died() {
-    let stage = Stage::new(json!([{"when": "first", "do": [finish("done", "First is done.")]},
-        {"when": "second", "do": [{"die": 1}]}, {"when": "third", "do": [finish("done", "Third is done.")]}]));
-    let shown = stage.play(&[], &[(300, "first"), (2500, "second"), (3000, "third"), (3000, "exit")]);
+    let stage = Stage::new(
+        json!([{"when": "first", "do": [finish("done", "First is done.")]},
+        {"when": "second", "do": [{"die": 1}]}, {"when": "third", "do": [finish("done", "Third is done.")]}]),
+    );
+    let shown = stage.play(
+        &[],
+        &[
+            (300, "first"),
+            (2500, "second"),
+            (3000, "third"),
+            (3000, "exit"),
+        ],
+    );
     for part in ["First is done.", "Starting another", "Third is done."] {
         assert!(shown.text.contains(part), "no {part:?} in {}", shown.text);
     }
@@ -108,12 +180,17 @@ fn another_claude_takes_over_from_one_that_died() {
 #[test]
 #[ignore = "takes the wheel"]
 fn nothing_outlives_the_front_end() {
-    let stage = Stage::new(json!([{"do": [{"act": [{"do": "wait", "text": "never", "ms": 60000}]}]}]));
+    let stage =
+        Stage::new(json!([{"do": [{"act": [{"do": "wait", "text": "never", "ms": 60000}]}]}]));
     let mut child = stage.command(&["go"]).stdin(Stdio::null()).spawn().unwrap();
     let start = Instant::now();
     // In the middle of a step.
     while !stage.case.story().contains("┌ step wait") {
-        assert!(start.elapsed() < Duration::from_secs(10), "{}", stage.case.story());
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{}",
+            stage.case.story()
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
     let state = std::env::temp_dir().join(format!("mach9-{}-0", child.id()));
@@ -122,9 +199,15 @@ fn nothing_outlives_the_front_end() {
     child.wait().unwrap();
     std::thread::sleep(Duration::from_millis(700));
     let hands = processes(&stage, "mcp");
-    assert!(hands.len() == 1 && !hands.iter().any(|id| is_running(*id)), "{hands:?}");
+    assert!(
+        hands.len() == 1 && !hands.iter().any(|id| is_running(*id)),
+        "{hands:?}"
+    );
     let story = stage.case.story();
-    assert!(story.contains("UNFINISHED") && story.contains("orphaned"), "{story}");
+    assert!(
+        story.contains("UNFINISHED") && story.contains("orphaned"),
+        "{story}"
+    );
     // And the next run tidies up after it.
     let stage = Stage::new(json!([{"do": [finish("done", "Fine.")]}]));
     assert_eq!(stage.play(&["go"], &[]).code, 0);
@@ -134,28 +217,53 @@ fn nothing_outlives_the_front_end() {
 #[test]
 #[ignore = "takes the wheel"]
 fn a_list_saved_by_an_old_powershell_is_read() {
-    let stage = Stage::new(json!([{"when": "Zoë", "do": [finish("ask", "found")]}, {"do": [{"error": "wrong item"}]}]));
+    let stage = Stage::new(
+        json!([{"when": "Zoë", "do": [finish("ask", "found")]}, {"do": [{"error": "wrong item"}]}]),
+    );
     let list = stage.list("");
-    let wide: Vec<u8> = "\u{feff}Zoë\tone\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let wide: Vec<u8> = "\u{feff}Zoë\tone\r\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
     std::fs::write(&list, wide).unwrap();
     let shown = stage.play(&["--each", &list, "do {}"], &[]);
-    assert_eq!(stage.ledger().last().unwrap(), &("ask".to_string(), "Zoë one".to_string()), "{}", shown.text);
+    assert_eq!(
+        stage.ledger().last().unwrap(),
+        &("ask".to_string(), "Zoë one".to_string()),
+        "{}",
+        shown.text
+    );
 }
 
 #[test]
 #[ignore = "takes the wheel"]
 fn the_usual_log_tells_what_happened_and_not_what_was_said() {
     let secret = "cobalt-otter-1842";
-    let stage = Stage::new(json!([{"do": [{"say": secret}, {"act": [{"do": "wait", "text": secret, "ms": 50}]},
-        {"see": {"find": secret}}, {"act": [{"do": "fill", "fields": {"99999": secret}}]}, finish("done", secret)]}]));
+    let stage = Stage::new(
+        json!([{"do": [{"say": secret}, {"act": [{"do": "wait", "text": secret, "ms": 50}]},
+        {"see": {"find": secret}}, {"act": [{"do": "fill", "fields": {"99999": secret}}]}, finish("done", secret)]}]),
+    );
     let mut command = stage.command(&[&format!("say {secret}")]);
-    assert!(command.env_remove("MACH9_TRACE").output().unwrap().status.success());
+    assert!(
+        command
+            .env_remove("MACH9_TRACE")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     let mut all = String::new();
     for file in std::fs::read_dir(stage.home.join("log")).unwrap().flatten() {
         all += &std::fs::read_to_string(file.path()).unwrap();
     }
     assert!(!all.contains(secret), "{all}");
-    for part in ["step wait", "step fill", "call see", "round over", "\"error\""] {
+    for part in [
+        "step wait",
+        "step fill",
+        "call see",
+        "round over",
+        "\"error\"",
+    ] {
         assert!(all.contains(part), "no {part:?} in {all}");
     }
 }

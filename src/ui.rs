@@ -248,8 +248,6 @@ struct Reading {
     lines: Vec<Line>,
     /// Web address of the page, when there is one.
     address: String,
-    /// Where that page is in its window.
-    page: Option<RECT>,
 }
 
 /// What the model has already been told, so it need not be told again.
@@ -291,6 +289,8 @@ pub struct Ui {
     /// How many pieces of text were in sight, besides the title.
     texts: usize,
     pub address: String,
+    /// Where the page is in its window, if there is one.
+    page: Option<RECT>,
     /// Tabs found when last looked for, in any window.
     pub tabs_seen: Vec<Tab>,
     /// Tell only of the page, and nothing of the browser around it.
@@ -366,6 +366,7 @@ impl Ui {
                 held: HashSet::new(),
                 texts: 0,
                 address: String::new(),
+                page: None,
                 tabs_seen: Vec::new(),
                 page_only: false,
             })
@@ -524,12 +525,12 @@ impl Ui {
             lines.push(Line::Text(text));
         }
         self.address = address.clone();
+        self.page = page;
         self.order = lines.clone();
         Reading {
             window: window.0 as isize,
             lines,
             address,
-            page,
         }
     }
 
@@ -590,16 +591,10 @@ impl Ui {
                 Line::Control(_) => None,
             })
             .collect();
-        if self.page_only
-            && let Some(page) = reading.page
-        {
+        if self.page_only {
             // What the browser has around the page is the same for every page.
             reading.lines.retain(|line| match line {
-                Line::Control(id) => {
-                    let (x, y) = self.controls[id].center();
-                    let across = page.left <= x && x < page.right;
-                    !self.controls[id].visible || across && page.top <= y && y < page.bottom
-                }
+                Line::Control(id) => !self.is_around_page(&self.controls[id]),
                 Line::Text(_) => true,
             });
         }
@@ -809,6 +804,16 @@ impl Ui {
             .unwrap_or(usize::MAX)
     }
 
+    /// Whether this belongs to the browser and not to the page in it.
+    fn is_around_page(&self, control: &Control) -> bool {
+        let (x, y) = control.center();
+        self.page.is_some_and(|page| {
+            let in_page =
+                (page.left..page.right).contains(&x) && (page.top..page.bottom).contains(&y);
+            control.visible && !in_page
+        })
+    }
+
     pub fn has_answered(&mut self, id: u32) {
         self.answered.insert(id);
         let mut asked = self.questions().into_iter();
@@ -834,7 +839,7 @@ impl Ui {
                 || self.aware.contains(&mark(c))
                 // The choices of a question, or the parts of a date.
                 || answered.iter().any(|a| contains(&a.rect, &c.rect));
-            if c.is_field() && c.enabled && size > 2 && !known {
+            if c.is_field() && c.enabled && size > 2 && !known && !self.is_around_page(c) {
                 out.push(format!("[{id}] {}", c.describe(false)));
             }
         }
@@ -1013,11 +1018,7 @@ impl Ui {
             let before = start.elapsed();
             let lands = self.lands_on(&control, x, y);
             history += &format!("{lands} {:?}; ", start.elapsed() - before);
-            proofs = if still && lands {
-                proofs + 1
-            } else {
-                0
-            };
+            proofs = if still && lands { proofs + 1 } else { 0 };
             if proofs == 3 {
                 return Ok((x, y));
             }
@@ -1057,14 +1058,22 @@ impl Ui {
             let id = ints(&e, UIA_RuntimeIdPropertyId);
             let kind = integer(&e, UIA_ControlTypePropertyId);
             let name = clip(&string(&e, UIA_NamePropertyId), 40);
-            Some(format!("{kind} {name:?} {id:?} {},{} {},{}", r.left, r.top, r.right, r.bottom))
+            Some(format!(
+                "{kind} {name:?} {id:?} {},{} {},{}",
+                r.left, r.top, r.right, r.bottom
+            ))
         };
         let mut found = Vec::new();
         unsafe {
-            if let (Ok(walker), Ok(mut at)) = (self.uia.RawViewWalker(), self.uia.ElementFromPoint(POINT { x, y })) {
+            if let (Ok(walker), Ok(mut at)) = (
+                self.uia.RawViewWalker(),
+                self.uia.ElementFromPoint(POINT { x, y }),
+            ) {
                 for _ in 0..8 {
                     found.push(tell(&at));
-                    let Ok(parent) = walker.GetParentElement(&at) else { break };
+                    let Ok(parent) = walker.GetParentElement(&at) else {
+                        break;
+                    };
                     at = parent;
                 }
             }
@@ -1115,9 +1124,11 @@ impl Ui {
                 let kind = e.CurrentControlType();
                 kind.is_ok_and(|t| t == UIA_WindowControlTypeId)
             };
-            let same_window = own.iter().rev().find(|e| frame(e)).is_some_and(|window| {
-                up(&hit, 40).iter().any(|e| same(e, window))
-            });
+            let same_window = own
+                .iter()
+                .rev()
+                .find(|e| frame(e))
+                .is_some_and(|window| up(&hit, 40).iter().any(|e| same(e, window)));
             if above.iter().any(page) && !own.iter().any(page) && same_window {
                 return true;
             }
@@ -1265,7 +1276,9 @@ impl Ui {
     pub fn is_there(&self, control: &Control) -> bool {
         let now = unsafe { control.handle.BuildUpdatedCache(&self.cache) };
         now.ok().and_then(|e| read(&e)).is_some_and(|now| {
-            now.name == control.name && now.rect.right > now.rect.left && now.rect.bottom > now.rect.top
+            now.name == control.name
+                && now.rect.right > now.rect.left
+                && now.rect.bottom > now.rect.top
         })
     }
 
@@ -1768,15 +1781,27 @@ mod tests {
     fn what_changed_is_enough_to_know_the_whole() {
         crate::chance::often(2000, |c| {
             let some = |c: &mut crate::chance::Chance| -> HashMap<u32, String> {
-                let ids = (0..c.below(30)).map(|_| 1 + c.below(40) as u32).collect::<HashSet<_>>();
-                ids.into_iter().map(|id| (id, format!("v{}", c.below(4)))).collect()
+                let ids = (0..c.below(30))
+                    .map(|_| 1 + c.below(40) as u32)
+                    .collect::<HashSet<_>>();
+                ids.into_iter()
+                    .map(|id| (id, format!("v{}", c.below(4))))
+                    .collect()
             };
             let (before, now) = (some(c), some(c));
-            let told = Told { window: 1, controls: before.clone(), texts: HashSet::new() };
+            let told = Told {
+                window: 1,
+                controls: before.clone(),
+                texts: HashSet::new(),
+            };
             let mut ids: Vec<u32> = now.keys().copied().collect();
             ids.sort();
             let lines = ids.into_iter().map(Line::Control).collect();
-            let reading = Reading { window: 1, address: String::new(), page: None, lines };
+            let reading = Reading {
+                window: 1,
+                address: String::new(),
+                lines,
+            };
             // Do as a reader would, and end up with the same screen.
             let mut known = before;
             for line in changes(&told, &reading, &now).lines() {
@@ -1799,16 +1824,34 @@ mod tests {
     fn a_view_never_outgrows_its_room_and_sight_comes_first() {
         crate::chance::often(1500, |c| {
             let lines: Vec<(bool, String)> = (0..c.below(60))
-                .map(|_| (c.below(2) == 0, format!("{}\n", c.text(6).replace(['\n', '\r'], " "))))
+                .map(|_| {
+                    (
+                        c.below(2) == 0,
+                        format!("{}\n", c.text(6).replace(['\n', '\r'], " ")),
+                    )
+                })
                 .collect();
             let most = c.below(400);
             let (out, kept) = within(&lines, most);
             assert!(out.len() <= most);
             // Nothing out of sight is told while something in sight that is no
             // longer was left out.
-            let least_out = lines.iter().zip(&kept).filter(|(l, k)| l.0 && !**k).map(|(l, _)| l.1.len()).min();
-            let unseen: usize = lines.iter().zip(&kept).filter(|(l, k)| !l.0 && **k).map(|(l, _)| l.1.len()).sum();
-            assert!(least_out.is_none_or(|l| l > unseen || unseen == 0 || l > most - (out.len() - unseen)));
+            let least_out = lines
+                .iter()
+                .zip(&kept)
+                .filter(|(l, k)| l.0 && !**k)
+                .map(|(l, _)| l.1.len())
+                .min();
+            let unseen: usize = lines
+                .iter()
+                .zip(&kept)
+                .filter(|(l, k)| !l.0 && **k)
+                .map(|(l, _)| l.1.len())
+                .sum();
+            assert!(
+                least_out
+                    .is_none_or(|l| l > unseen || unseen == 0 || l > most - (out.len() - unseen))
+            );
         });
     }
 
@@ -1860,7 +1903,6 @@ mod tests {
         let reading = Reading {
             window: 1,
             address: String::new(),
-            page: None,
             lines: vec![
                 Line::Control(1),
                 Line::Control(2),

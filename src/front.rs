@@ -342,13 +342,19 @@ impl Pilot {
                 match serde_json::from_slice::<Value>(&line) {
                     Ok(value) => {
                         let kind = value["type"].as_str().unwrap_or("?");
-                        crate::trace::event("claude", json!({"pilot": number, "says": kind,
-                            "sort": value["subtype"], "bytes": line.len()}));
+                        crate::trace::event(
+                            "claude",
+                            json!({"pilot": number, "says": kind,
+                            "sort": value["subtype"], "bytes": line.len()}),
+                        );
                         let _ = events.send(Event::Claude(number, value));
                     }
                     Err(_) if line.trim_ascii().is_empty() => {}
                     Err(_) => {
-                        crate::trace::event("not json", json!({"pilot": number, "bytes": line.len()}));
+                        crate::trace::event(
+                            "not json",
+                            json!({"pilot": number, "bytes": line.len()}),
+                        );
                     }
                 }
             }
@@ -561,7 +567,10 @@ impl Session {
         self.restore_after = true;
         self.busy = Some(Instant::now());
         self.heard_from = Instant::now();
-        crate::trace::event("set off", json!({"turn": self.turns, "pilot": self.pilot.number}));
+        crate::trace::event(
+            "set off",
+            json!({"turn": self.turns, "pilot": self.pilot.number}),
+        );
         self.answer.clear();
         self.spent.clear();
         self.banner = Some(overlay::banner(
@@ -777,8 +786,11 @@ impl Session {
         line += &format!(" · {turns} turns · {:.1}k tokens", tokens as f32 / 1000.0);
         line += &format!(" · {:.1}s acting", acting / 1000.0);
         println!("  {line}");
-        crate::trace::event("round over", json!({"undisturbed": undisturbed, "turns": turns,
-            "tokens": tokens, "acting ms": acting, "ms": started.elapsed().as_millis() as u64}));
+        crate::trace::event(
+            "round over",
+            json!({"undisturbed": undisturbed, "turns": turns,
+            "tokens": tokens, "acting ms": acting, "ms": started.elapsed().as_millis() as u64}),
+        );
         let log = home::dir().join("runs.tsv");
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
@@ -864,10 +876,14 @@ impl Session {
             Event::Minute if self.is_lost() => {
                 crate::trace::event("silence", json!({"pilot": self.pilot.number}));
                 if looping {
-                    return Err("Claude has said nothing for too long: giving up on this one".into());
+                    return Err(
+                        "Claude has said nothing for too long: giving up on this one".into(),
+                    );
                 }
                 if !std::mem::replace(&mut self.told_silent, true) {
-                    println!("  … nothing from Claude for a while. Is the network up? Esc twice stops it.");
+                    println!(
+                        "  … nothing from Claude for a while. Is the network up? Esc twice stops it."
+                    );
                 }
             }
             Event::ClaudeGone(number) if number == self.pilot.number => {
@@ -1019,7 +1035,9 @@ fn converse(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Stri
                     Ok(None) => continue,
                     // It has worked before, so another Claude may work again.
                     Err(error) if !once && input_open && session.finished > 0 => {
-                        eprintln!("  ✗ {error} Starting another; it knows nothing of what was said.");
+                        eprintln!(
+                            "  ✗ {error} Starting another; it knows nothing of what was said."
+                        );
                         session.start_over().map_err(|e| e.to_string())?;
                         json!({"is_error": true})
                     }
@@ -1186,8 +1204,19 @@ mod tests {
 
     #[test]
     fn loops_are_checked_before_anything_runs() {
-        for wrong in ["--each", "--repeat", "--repeat -1 go", "--repeat 5", "--model", "--like",
-            "--like no-such-thing go", "--nonsense go", "--mouse-ms fast go", "--listen go", "--each {}"] {
+        for wrong in [
+            "--each",
+            "--repeat",
+            "--repeat -1 go",
+            "--repeat 5",
+            "--model",
+            "--like",
+            "--like no-such-thing go",
+            "--nonsense go",
+            "--mouse-ms fast go",
+            "--listen go",
+            "--each {}",
+        ] {
             assert!(args(wrong).is_err(), "{wrong}");
         }
         assert!(args("--each jobs.txt apply").is_err());

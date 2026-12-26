@@ -17,9 +17,9 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
+use crate::desktop::TAKEN_OVER;
 use crate::overlay::{self, Answer};
 use crate::ui::{Control, Named, Ui, clip, squash};
-use crate::desktop::TAKEN_OVER;
 use crate::{busy, desktop, form, go, home, trace};
 
 /// Words on a button that make pressing it hard to take back.
@@ -81,14 +81,41 @@ const RISKY: &[&str] = &[
 
 /// Programs that can run anything at all.
 const SHELLS: &[&str] = &[
-    "cmd", "powershell", "pwsh", "powershell_ise", "wt", "regedit", "bash", "wsl", "mshta", "wscript",
-    "cscript", "rundll32", "msiexec", "reg", "schtasks", "sc", "diskpart",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "powershell_ise",
+    "wt",
+    "regedit",
+    "bash",
+    "wsl",
+    "mshta",
+    "wscript",
+    "cscript",
+    "rundll32",
+    "msiexec",
+    "reg",
+    "schtasks",
+    "sc",
+    "diskpart",
 ];
 
 /// Programs in which Enter runs whatever has been typed.
 const TERMINALS: &[&str] = &[
-    "windowsterminal", "windowsterminalpreview", "openconsole", "conhost", "cmd", "powershell",
-    "pwsh", "powershell_ise", "wsl", "bash", "mintty", "alacritty", "wezterm-gui", "putty",
+    "windowsterminal",
+    "windowsterminalpreview",
+    "openconsole",
+    "conhost",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "powershell_ise",
+    "wsl",
+    "bash",
+    "mintty",
+    "alacritty",
+    "wezterm-gui",
+    "putty",
 ];
 
 fn ms(n: u64) -> Duration {
@@ -839,7 +866,25 @@ impl Server {
         if before.as_ref().is_some_and(|c| c.password) {
             return Err("that is a password field: ask the user to fill it in".into());
         }
-        desktop::type_text(text)?;
+        let field = before.as_ref().filter(|c| c.kind == "edit");
+        let solid = |s: &str| s.split_whitespace().collect::<String>();
+        let mut hopeless = false;
+        desktop::type_seeing(text, &mut |so_far| {
+            let Some(field) = field.filter(|_| !hopeless) else {
+                return false;
+            };
+            let (start, wanted) = (Instant::now(), solid(so_far));
+            while start.elapsed() < ms(600) {
+                match crate::ui::value_now(field) {
+                    Some(now) if solid(&now).contains(&wanted) => return true,
+                    Some(_) => sleep(ms(5)),
+                    None => break,
+                }
+            }
+            // A field that changes what it is given never holds just that.
+            hopeless = true;
+            false
+        })?;
         // Where the field can be read, make sure the words arrived.
         if let Some(field) = before.filter(|c| c.kind == "edit") {
             let start = Instant::now();
@@ -1096,7 +1141,10 @@ impl Server {
                 let span = trace::begin(&format!("step {action}"), json!({"number": number + 1}));
                 let result = self.step(step);
                 let result = match result {
-                    Ok(()) if desktop::input_was_refused() => Err("Windows refused the input: the PC is locked, or asks for an administrator".into()),
+                    Ok(()) if desktop::input_was_refused() => Err(
+                        "Windows refused the input: the PC is locked, or asks for an administrator"
+                            .into(),
+                    ),
                     other => other,
                 };
                 span.end(match &result {
@@ -1189,7 +1237,9 @@ fn whole(value: &Value) -> Option<i64> {
 fn on_monitor(monitor: RECT, x: i64, y: i64) -> Result<(i32, i32), String> {
     let (width, height) = desktop::view_size(monitor);
     if !(0..width as i64).contains(&x) || !(0..height as i64).contains(&y) {
-        return Err(format!("{x},{y} is outside the picture, which is {width}x{height}"));
+        return Err(format!(
+            "{x},{y} is outside the picture, which is {width}x{height}"
+        ));
     }
     let scale = (monitor.right - monitor.left) as f64 / width as f64;
     Ok((
@@ -1359,7 +1409,10 @@ pub fn serve() {
                 }
                 continue;
             }
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => {
+                trace::event("nobody is asking any more", json!({}));
+                break;
+            }
         };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             trace::event("not json", json!({"length": line.len()}));
@@ -1401,7 +1454,10 @@ pub fn serve() {
                     let text = "Mach Nine itself failed at that. Look again, and go another way";
                     (vec![json!({"type": "text", "text": text})], true)
                 });
-                let size: usize = content.iter().map(|c| c["text"].as_str().map_or(0, str::len)).sum();
+                let size: usize = content
+                    .iter()
+                    .map(|c| c["text"].as_str().map_or(0, str::len))
+                    .sum();
                 span.end(json!({"failed": failed, "characters": size}));
                 if let Some(dir) = &server.state {
                     let _ = std::fs::remove_file(dir.join("working"));
@@ -1489,10 +1545,14 @@ mod tests {
     #[test]
     fn a_way_tells_what_every_list_offers_whatever_that_is() {
         crate::chance::often(3000, |c| {
-            let names: Vec<String> = (0..1 + c.below(4)).map(|i| format!("{i} {}", c.text(4))).collect();
+            let names: Vec<String> = (0..1 + c.below(4))
+                .map(|i| format!("{i} {}", c.text(4)))
+                .collect();
             let mut lists = HashMap::new();
             for name in &names {
-                let options: Vec<String> = (0..1 + c.below(4)).map(|i| format!("{i}{}", c.text(3))).collect();
+                let options: Vec<String> = (0..1 + c.below(4))
+                    .map(|i| format!("{i}{}", c.text(3)))
+                    .collect();
                 lists.insert(name.clone(), options);
             }
             let way: Vec<Went> = names.iter().cloned().map(Went::Fill).collect();
@@ -1512,10 +1572,21 @@ mod tests {
         crate::chance::often(3000, |c| {
             let step = json!({"do": c.text(2), "el": c.text(2), "text": c.text(4), "x": c.text(1), "ms": c.text(1)});
             let text = step.to_string();
-            let cut: String = text.chars().take(c.below(text.chars().count() + 1)).collect();
+            let cut: String = text
+                .chars()
+                .take(c.below(text.chars().count() + 1))
+                .collect();
             let _ = steps_of(&json!({"steps": cut}));
-            assert_eq!(steps_of(&json!({"steps": format!("[{text}]")})), Ok(vec![step.clone()]));
-            let _ = (whole(&step["x"]), risky(&c.text(4)), runs_code(&c.text(4)), sends(&c.text(4)));
+            assert_eq!(
+                steps_of(&json!({"steps": format!("[{text}]")})),
+                Ok(vec![step.clone()])
+            );
+            let _ = (
+                whole(&step["x"]),
+                risky(&c.text(4)),
+                runs_code(&c.text(4)),
+                sends(&c.text(4)),
+            );
         });
     }
 
@@ -1532,7 +1603,14 @@ mod tests {
         assert!(sends("enter") && sends("ctrl+enter") && sends("space"));
         assert!(!sends("shift+enter") && !sends("tab") && !sends("ctrl+s"));
         // However it is written, and wherever in a row of keys it stands.
-        for combo in ["Enter", "ctrl + enter", "tab tab enter", "enter tab", "alt+s", "spacebar"] {
+        for combo in [
+            "Enter",
+            "ctrl + enter",
+            "tab tab enter",
+            "enter tab",
+            "alt+s",
+            "spacebar",
+        ] {
             assert!(sends(combo), "{combo}");
         }
         assert!(!sends("") && !sends("ctrl+alt+shift+s") && !sends("alt+down"));
@@ -1544,7 +1622,13 @@ mod tests {
         for steps in [json!([one]), json!(one), json!("[{\"do\": \"wait\"}]")] {
             assert_eq!(steps_of(&json!({"steps": steps})), Ok(vec![one.clone()]));
         }
-        for wrong in [json!(null), json!(3), json!("wait"), json!([one, "wait"]), json!([null])] {
+        for wrong in [
+            json!(null),
+            json!(3),
+            json!("wait"),
+            json!([one, "wait"]),
+            json!([null]),
+        ] {
             assert!(steps_of(&json!({"steps": wrong})).is_err(), "{wrong}");
         }
         assert!(steps_of(&json!({})).is_err() && steps_of(&json!(null)).is_err());
@@ -1553,12 +1637,25 @@ mod tests {
 
     #[test]
     fn numbers_are_whole_and_places_are_in_the_picture() {
-        for (value, number) in [(json!(3), Some(3)), (json!(3.4), Some(3)), (json!(" 12 "), Some(12)),
-            (json!(-5), Some(-5)), (json!(1e300), None), (json!("x"), None), (json!(null), None), (json!(true), None)] {
+        for (value, number) in [
+            (json!(3), Some(3)),
+            (json!(3.4), Some(3)),
+            (json!(" 12 "), Some(12)),
+            (json!(-5), Some(-5)),
+            (json!(1e300), None),
+            (json!("x"), None),
+            (json!(null), None),
+            (json!(true), None),
+        ] {
             assert_eq!(whole(&value), number, "{value}");
         }
         // A second monitor, left of the first and twice as wide as the picture.
-        let monitor = RECT { left: -2732, top: 100, right: 0, bottom: 1636 };
+        let monitor = RECT {
+            left: -2732,
+            top: 100,
+            right: 0,
+            bottom: 1636,
+        };
         assert_eq!(on_monitor(monitor, 0, 0), Ok((-2732, 100)));
         assert_eq!(on_monitor(monitor, 1365, 767), Ok((-2, 1634)));
         for (x, y) in [(1366, 0), (0, 768), (-1, 5), (5, -1), (i64::MAX, 0)] {

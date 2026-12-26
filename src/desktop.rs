@@ -12,9 +12,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Security::{
-    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
-};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
@@ -434,7 +432,11 @@ pub fn program(window: HWND) -> String {
     unsafe {
         let _ = EnumChildWindows(Some(window), Some(each), LPARAM(&raw mut found as isize));
     }
-    if found.1 == 0 { name } else { program_of(found.1) }
+    if found.1 == 0 {
+        name
+    } else {
+        program_of(found.1)
+    }
 }
 
 pub fn process(window: HWND) -> u32 {
@@ -614,7 +616,14 @@ fn send(inputs: &[INPUT]) {
 /// Ctrl down, words are commands.
 fn free_hands() {
     let held = [
-        VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_LMENU,
+        VK_RMENU,
+        VK_LWIN,
+        VK_RWIN,
     ];
     for key in held {
         if unsafe { GetAsyncKeyState(key.0 as i32) } < 0 {
@@ -730,8 +739,8 @@ fn is_start(window: HWND) -> bool {
     )
 }
 
-/// How long Notepad takes to look at a character that no key types, with room to
-/// spare: at 8 ms most texts lost one, at 16 one in twelve, at 30 none.
+/// How long an idle Notepad takes to look at a character that no key types, with
+/// room to spare: at 8 ms most texts lost one, at 16 one in twelve, at 30 none.
 const LATE: Duration = Duration::from_millis(30);
 
 /// The key that types a character on the layout of the window in front, for
@@ -741,13 +750,17 @@ fn key_for(unit: u16, layout: HKL) -> Option<(VIRTUAL_KEY, bool)> {
     let code = unsafe { VkKeyScanExW(unit, layout) } as u16;
     let (key, held) = (VIRTUAL_KEY(code & 0xff), code >> 8);
     // Only a plain key, or one with Shift. Never one that waits for another.
-    let waits = unsafe { MapVirtualKeyExW(key.0 as u32, MAPVK_VK_TO_CHAR, Some(layout)) } >> 31 != 0;
+    let waits =
+        unsafe { MapVirtualKeyExW(key.0 as u32, MAPVK_VK_TO_CHAR, Some(layout)) } >> 31 != 0;
     (code != u16::MAX && held <= 1 && !waits).then_some((key, held == 1))
 }
 
 /// The layout to type with, or none if characters are to be sent as they are.
 fn layout_of(window: HWND) -> Option<HKL> {
-    if matches!(class(window).as_str(), "Chrome_WidgetWin_1" | "MozillaWindowClass") {
+    if matches!(
+        class(window).as_str(),
+        "Chrome_WidgetWin_1" | "MozillaWindowClass"
+    ) {
         return None;
     }
     let layout = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(window, None)) };
@@ -765,6 +778,13 @@ pub fn one_line_end(text: &str) -> String {
 /// Types text as Unicode, so keyboard layout does not matter. Stops when told
 /// to, and when another window comes to the front: the rest is not meant for it.
 pub fn type_text(text: &str) -> Result<(), String> {
+    type_seeing(text, &mut |_| false)
+}
+
+/// The same, for a field that can be read. `landed` waits until everything typed
+/// so far is there, and says whether it is: time alone does not tell, as a
+/// program may be busy with what came before.
+pub fn type_seeing(text: &str, landed: &mut dyn FnMut(&str) -> bool) -> Result<(), String> {
     let text = one_line_end(text);
     let front = unsafe { GetForegroundWindow() };
     let units: Vec<u16> = text.encode_utf16().collect();
@@ -807,10 +827,21 @@ pub fn type_text(text: &str) -> Result<(), String> {
             None if layout.is_some() => {
                 // No key has this one. Such programs look at the character late,
                 // so the next must not have arrived by then.
-                sleep(LATE);
+                let so_far = |to: usize| String::from_utf16_lossy(&units[..to]);
+                // The two halves of one character go together.
+                let second = (0xdc00..0xe000).contains(&unit);
+                if second || !landed(&so_far(i)) {
+                    sleep(LATE);
+                }
                 send(&[keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE)]);
-                send(&[keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]);
-                sleep(LATE);
+                send(&[keyboard(
+                    VIRTUAL_KEY(0),
+                    unit,
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                )]);
+                if (0xd800..0xdc00).contains(&unit) || !landed(&so_far(i + 1)) {
+                    sleep(LATE);
+                }
             }
             None => send(&[
                 keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE),
@@ -883,7 +914,11 @@ pub fn chords(combo: &str) -> Vec<Vec<String>> {
         };
         let mut keys: Vec<String> = Vec::new();
         if !chord.is_empty() {
-            let chord = if plus { &chord[..chord.len() - 1] } else { chord };
+            let chord = if plus {
+                &chord[..chord.len() - 1]
+            } else {
+                chord
+            };
             keys.extend(chord.split('+').map(String::from));
         }
         if plus {
@@ -919,8 +954,19 @@ pub fn press(combo: &str) -> Result<(), String> {
         .collect::<Result<_, _>>()?;
     let flags = |key: VIRTUAL_KEY| {
         let extended = [
-            VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_INSERT,
-            VK_DELETE, VK_LWIN, VK_APPS, VK_SNAPSHOT,
+            VK_UP,
+            VK_DOWN,
+            VK_LEFT,
+            VK_RIGHT,
+            VK_HOME,
+            VK_END,
+            VK_PRIOR,
+            VK_NEXT,
+            VK_INSERT,
+            VK_DELETE,
+            VK_LWIN,
+            VK_APPS,
+            VK_SNAPSHOT,
         ];
         if extended.contains(&key) {
             KEYEVENTF_EXTENDEDKEY
@@ -970,12 +1016,26 @@ mod tests {
     #[test]
     fn a_key_that_takes_shift_gets_it_and_nonsense_gets_nothing() {
         let keys = |c: &str| keys_of(&chords(c)[0], c);
-        assert_eq!(keys("ctrl+a").unwrap(), [VK_CONTROL, VIRTUAL_KEY(b'A' as u16)]);
+        assert_eq!(
+            keys("ctrl+a").unwrap(),
+            [VK_CONTROL, VIRTUAL_KEY(b'A' as u16)]
+        );
         let digit_free = keys("ctrl+?").unwrap();
-        assert!(digit_free.len() == 3 && digit_free[1] == VK_SHIFT, "{digit_free:?}");
+        assert!(
+            digit_free.len() == 3 && digit_free[1] == VK_SHIFT,
+            "{digit_free:?}"
+        );
         // Asked for already, it is not pressed twice.
         assert_eq!(keys("shift+?").unwrap().len(), 2);
-        for wrong in ["ctrl+foo", "f25", "f0", "hyper+x", "ctrl+\u{1f600}", "ctrl++s", "+s"] {
+        for wrong in [
+            "ctrl+foo",
+            "f25",
+            "f0",
+            "hyper+x",
+            "ctrl+\u{1f600}",
+            "ctrl++s",
+            "+s",
+        ] {
             assert!(keys(wrong).is_err(), "{wrong}");
         }
         assert!(press("").is_err() && press("ctrl+nothing").is_err());
@@ -1002,7 +1062,10 @@ mod tests {
     #[test]
     fn a_parent_that_is_gone_is_known_to_be() {
         assert!(is_running(std::process::id()));
-        let mut brief = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        let mut brief = std::process::Command::new("cmd")
+            .args(["/c", "exit"])
+            .spawn()
+            .unwrap();
         let id = brief.id();
         brief.wait().unwrap();
         assert!(!is_running(id));

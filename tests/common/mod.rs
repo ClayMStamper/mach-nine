@@ -26,11 +26,10 @@ pub fn mach9() -> Command {
 }
 
 /// Windows that were there before any test began. They are the user's.
-pub static BEFORE: std::sync::LazyLock<Vec<isize>> =
-    std::sync::LazyLock::new(|| {
-        take_turns();
-        windows().into_iter().map(|w| w.handle).collect()
-    });
+pub static BEFORE: std::sync::LazyLock<Vec<isize>> = std::sync::LazyLock::new(|| {
+    take_turns();
+    windows().into_iter().map(|w| w.handle).collect()
+});
 
 /// There is one mouse, so one test program at a time. Windows gives the turn
 /// back when the program ends, however it ends.
@@ -68,7 +67,11 @@ pub fn windows() -> Vec<Window> {
             let length = unsafe { GetClassNameW(window, &mut text) } as usize;
             let class = String::from_utf16_lossy(&text[..length]);
             if !title.is_empty() {
-                list.push(Window { handle: window.0 as isize, title, class });
+                list.push(Window {
+                    handle: window.0 as isize,
+                    title,
+                    class,
+                });
             }
         }
         true.into()
@@ -95,7 +98,10 @@ impl Desk {
     /// `kinds` are window classes, or `title:` and a whole title.
     pub fn clear(kinds: &[&'static str]) -> Self {
         LazyLock::force(&BEFORE);
-        Desk { kinds: kinds.to_vec(), before: windows().iter().map(|w| w.handle).collect() }
+        Desk {
+            kinds: kinds.to_vec(),
+            before: windows().iter().map(|w| w.handle).collect(),
+        }
     }
 
     /// Closes what an earlier run left behind when it was cut off. Only for titles
@@ -109,7 +115,10 @@ impl Desk {
 
     pub fn new_windows(&self) -> Vec<Window> {
         let ours = |w: &Window| {
-            let kind = |k: &&str| k.strip_prefix("title:").map_or(w.class == *k, |t| w.title == t);
+            let kind = |k: &&str| {
+                k.strip_prefix("title:")
+                    .map_or(w.class == *k, |t| w.title == t)
+            };
             !self.before.contains(&w.handle) && self.kinds.iter().any(kind)
         };
         windows().into_iter().filter(ours).collect()
@@ -139,15 +148,31 @@ impl Case {
         LazyLock::force(&BEFORE);
         let name = test_name();
         let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/forensics");
-        let folder = target.join(&name);
+        // A test may play several cases, and any of them may be the one that matters.
+        static CASES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let mut cases = CASES.lock().unwrap_or_else(|e| e.into_inner());
+        let earlier = cases.iter().filter(|c| **c == name).count();
+        cases.push(name.clone());
+        let folder = target.join(if earlier == 0 {
+            name.clone()
+        } else {
+            format!("{name}-{}", earlier + 1)
+        });
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        Case { folder, name, start: Instant::now() }
+        Case {
+            folder,
+            name,
+            start: Instant::now(),
+        }
     }
 
     /// The story so far, as `mach9 trace` tells it.
     pub fn story(&self) -> String {
-        let told = Command::new(env!("CARGO_BIN_EXE_mach9")).arg("trace").arg(&self.folder).output();
+        let told = Command::new(env!("CARGO_BIN_EXE_mach9"))
+            .arg("trace")
+            .arg(&self.folder)
+            .output();
         String::from_utf8_lossy(&told.unwrap().stdout).into_owned()
     }
 }
@@ -160,14 +185,28 @@ impl Drop for Case {
         if bad {
             let lines: Vec<&str> = story.lines().collect();
             eprintln!("--- the last of {}", self.folder.display());
-            lines[lines.len().saturating_sub(70)..].iter().for_each(|l| eprintln!("{l}"));
+            lines[lines.len().saturating_sub(70)..]
+                .iter()
+                .for_each(|l| eprintln!("{l}"));
         }
         let results = self.folder.with_file_name("results.tsv");
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(results) {
-            let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(results)
+        {
+            let now = std::time::SystemTime::UNIX_EPOCH
+                .elapsed()
+                .unwrap()
+                .as_secs();
             let took = self.start.elapsed().as_secs_f32();
             let last = story.lines().last().unwrap_or("");
-            let _ = writeln!(file, "{now}\t{}\t{}\t{took:.1}\t{last}", self.name, if bad { "FAILED" } else { "ok" });
+            let _ = writeln!(
+                file,
+                "{now}\t{}\t{}\t{took:.1}\t{last}",
+                self.name,
+                if bad { "FAILED" } else { "ok" }
+            );
         }
     }
 }
@@ -179,9 +218,21 @@ fn test_name() -> String {
         Some(name) if name != "main" => name.replace("::", "-"),
         _ => {
             let trace = std::backtrace::Backtrace::force_capture().to_string();
-            let ours = trace.lines().filter_map(|l| l.split_once(": ")).map(|(_, f)| f.trim());
-            let ours = ours.filter(|f| f.starts_with("ground::") || f.starts_with("front::") || f.starts_with("bench::") || f.starts_with("roam::") || f.starts_with("faults::"));
-            let own = ours.filter(|f| !f.contains("::common::")).last().unwrap_or("unknown");
+            let ours = trace
+                .lines()
+                .filter_map(|l| l.split_once(": "))
+                .map(|(_, f)| f.trim());
+            let ours = ours.filter(|f| {
+                f.starts_with("ground::")
+                    || f.starts_with("front::")
+                    || f.starts_with("bench::")
+                    || f.starts_with("roam::")
+                    || f.starts_with("faults::")
+            });
+            let own = ours
+                .filter(|f| !f.contains("::common::"))
+                .last()
+                .unwrap_or("unknown");
             own.trim_end_matches("::{{closure}}").replace("::", "-")
         }
     }
@@ -267,11 +318,18 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<(String, Value)>>) {
         // A page that is only there to be found: `/desk/<title>/<words>`.
         let (title, words) = about.split_once('/').unwrap_or((about, ""));
         let (title, words) = (plain(title), plain(words));
-        format!("<!doctype html><meta charset=utf-8><title>{title}</title><h1>{title}</h1><p>{words}</p><p>This is a local test page with nothing else on it.</p><label>Note <input name=note></label> <button>Keep</button>")
+        format!(
+            "<!doctype html><meta charset=utf-8><title>{title}</title><h1>{title}</h1><p>{words}</p><p>This is a local test page with nothing else on it.</p><label>Note <input name=note></label> <button>Keep</button>"
+        )
     } else if let Some(names) = path.strip_prefix("/collect/") {
         let names: Vec<String> = names.split('/').map(plain).collect();
-        let fields: String = names.iter().map(|n| format!("<p><label>{n} code <input required name=\"{n}\"></label></p>")).collect();
-        format!("<!doctype html><meta charset=utf-8><title>Collected codes</title><h1>Collected codes</h1><form id=f>{fields}<button>Save codes</button></form><p id=said></p><script>f.onsubmit = async e => {{ e.preventDefault(); await fetch('/submit/codes', {{method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(f)))}}); said.textContent = 'Codes saved. Thank you.' }}</script>")
+        let fields: String = names
+            .iter()
+            .map(|n| format!("<p><label>{n} code <input required name=\"{n}\"></label></p>"))
+            .collect();
+        format!(
+            "<!doctype html><meta charset=utf-8><title>Collected codes</title><h1>Collected codes</h1><form id=f>{fields}<button>Save codes</button></form><p id=said></p><script>f.onsubmit = async e => {{ e.preventDefault(); await fetch('/submit/codes', {{method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(f)))}}); said.textContent = 'Codes saved. Thank you.' }}</script>"
+        )
     } else if path.starts_with("/odd") {
         include_str!("../ground/odd.html").to_string()
     } else if path.starts_with("/canvas") {
@@ -302,7 +360,8 @@ fn into_our_job(child: &Child) {
         SetInformationJobObject(job, kind, (&raw const limits).cast(), size).unwrap();
         job.0 as isize
     });
-    let _ = unsafe { AssignProcessToJobObject(HANDLE(*JOB as *mut _), HANDLE(child.as_raw_handle())) };
+    let _ =
+        unsafe { AssignProcessToJobObject(HANDLE(*JOB as *mut _), HANDLE(child.as_raw_handle())) };
 }
 
 /// A piece of an address as it was before it was put in one.
@@ -311,7 +370,10 @@ fn plain(piece: &str) -> String {
     let mut rest = piece.as_bytes();
     while let [first, after @ ..] = rest {
         let hex = after.get(..2).and_then(|h| std::str::from_utf8(h).ok());
-        match hex.and_then(|h| u8::from_str_radix(h, 16).ok()).filter(|_| *first == b'%') {
+        match hex
+            .and_then(|h| u8::from_str_radix(h, 16).ok())
+            .filter(|_| *first == b'%')
+        {
             Some(byte) => (bytes.push(byte), rest = &after[2..]).1,
             None => (bytes.push(*first), rest = after).1,
         }
@@ -321,7 +383,13 @@ fn plain(piece: &str) -> String {
 
 pub fn for_address(text: &str) -> String {
     let safe = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
-    let one = |b: u8| if safe(b) { (b as char).to_string() } else { format!("%{b:02X}") };
+    let one = |b: u8| {
+        if safe(b) {
+            (b as char).to_string()
+        } else {
+            format!("%{b:02X}")
+        }
+    };
     text.bytes().map(one).collect()
 }
 
@@ -487,7 +555,11 @@ impl Tools {
             if !there.failed {
                 return;
             }
-            assert!(start.elapsed() < Duration::from_secs(20), "{title:?} never came up: {}", there.text);
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{title:?} never came up: {}",
+                there.text
+            );
             thread::sleep(Duration::from_millis(100));
         }
     }
@@ -536,12 +608,20 @@ pub struct Shown {
 
 impl Stage {
     pub fn new(script: Value) -> Self {
-        let stamp = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let stamp = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap()
+            .as_nanos();
         let home = std::env::temp_dir().join(format!("mach9-home-{stamp}"));
         std::fs::create_dir_all(&home).unwrap();
         let file = home.join("script.json");
         std::fs::write(&file, script.to_string()).unwrap();
-        Stage { home, case: Case::open(), script: file, env: Vec::new() }
+        Stage {
+            home,
+            case: Case::open(),
+            script: file,
+            env: Vec::new(),
+        }
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
@@ -552,7 +632,10 @@ impl Stage {
             .env("MACH9_HOME", &self.home)
             .env("MACH9_TRACE", &self.case.folder)
             .env("MACH9_ASK_SECONDS", "2")
-            .env("MACH9_CLAUDE", exe.with_file_name("examples").join("understudy.exe"))
+            .env(
+                "MACH9_CLAUDE",
+                exe.with_file_name("examples").join("understudy.exe"),
+            )
             .env("UNDERSTUDY", &self.script)
             .envs(self.env.iter().cloned())
             .stdin(Stdio::piped())
@@ -579,7 +662,9 @@ impl Stage {
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(40));
             if !*over.lock().unwrap() {
-                let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &id.to_string()]).output();
+                let _ = Command::new("taskkill")
+                    .args(["/T", "/F", "/PID", &id.to_string()])
+                    .output();
             }
         });
         let output = child.wait_with_output().unwrap();

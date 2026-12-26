@@ -84,10 +84,7 @@ pub fn rules() -> String {
         .filter(|path| path.extension().is_some_and(|e| e == "md"))
         .collect();
     files.sort();
-    let text: Vec<String> = files
-        .iter()
-        .filter_map(|f| read_text(f).ok())
-        .collect();
+    let text: Vec<String> = files.iter().filter_map(|f| read_text(f).ok()).collect();
     text.join("\n").chars().take(20_000).collect()
 }
 
@@ -299,7 +296,10 @@ mod tests {
         let big: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
         assert_eq!(decode(&[&[0xff, 0xfe][..], &little].concat()), text);
         assert_eq!(decode(&[&[0xfe, 0xff][..], &big].concat()), text);
-        assert_eq!(decode(&[&[0xef, 0xbb, 0xbf][..], text.as_bytes()].concat()), text);
+        assert_eq!(
+            decode(&[&[0xef, 0xbb, 0xbf][..], text.as_bytes()].concat()),
+            text
+        );
         assert_eq!(decode(text.as_bytes()), text);
         assert_eq!(decode(&[0xff, 0xfe, 0x41]), "");
         assert_eq!(decode(b"caf\xe9"), "caf\u{fffd}");
@@ -309,12 +309,20 @@ mod tests {
     #[test]
     fn only_folders_of_runs_that_are_over_are_swept() {
         let temp = std::env::temp_dir().join(format!("mach9test-sweep-{}", std::process::id()));
-        let mut brief = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        let mut brief = std::process::Command::new("cmd")
+            .args(["/c", "exit"])
+            .spawn()
+            .unwrap();
         let gone = brief.id();
         brief.wait().unwrap();
         let ours = std::process::id();
-        let names = [format!("mach9-{gone}-0"), format!("mach9-{ours}-0"), "mach9-home-1".into(),
-            "mach9-notes".into(), format!("other-{gone}-0")];
+        let names = [
+            format!("mach9-{gone}-0"),
+            format!("mach9-{ours}-0"),
+            "mach9-home-1".into(),
+            "mach9-notes".into(),
+            format!("other-{gone}-0"),
+        ];
         for name in &names {
             std::fs::create_dir_all(temp.join(name)).unwrap();
         }

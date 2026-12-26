@@ -15,7 +15,10 @@ pub fn fit(title: &str, query: &str) -> Option<u8> {
     // A name that was spoken comes without its punctuation.
     let plain = |s: &str| {
         let words = s.split(|c: char| !c.is_alphanumeric());
-        words.filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+        words
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
     };
     if query.is_empty() {
         return None;
@@ -23,7 +26,10 @@ pub fn fit(title: &str, query: &str) -> Option<u8> {
     let (bare_title, bare) = (plain(&title), plain(&query));
     // "Report - Notepad" is called Report, and is in Notepad.
     let parts = |s: &str| {
-        let one = s.replace(" — ", " - ").replace(" – ", " - ").replace(" | ", " - ");
+        let one = s
+            .replace(" — ", " - ")
+            .replace(" – ", " - ")
+            .replace(" | ", " - ");
         one.split(" - ").any(|p| p.trim() == query)
     };
     if title == query {
@@ -58,7 +64,9 @@ fn whole_words(title: &str, query: &str) -> bool {
 
 /// The best fit, and of equals the first.
 pub fn best<'a>(titles: impl Iterator<Item = &'a str>, query: &str) -> Option<(u8, usize)> {
-    let fits = titles.enumerate().filter_map(|(i, t)| Some((fit(t, query)?, i)));
+    let fits = titles
+        .enumerate()
+        .filter_map(|(i, t)| Some((fit(t, query)?, i)));
     fits.min()
 }
 
@@ -77,13 +85,23 @@ pub fn to(ui: &mut Ui, query: &str) -> Result<(), String> {
         let open = |t: &&Tab| windows.iter().any(|(w, _)| *w == t.window);
         let known: Vec<Tab> = known.iter().filter(open).cloned().collect();
         let tab = best(known.iter().map(|t| t.name.as_str()), query);
-        let tab = tab.filter(|(fit, _)| *fit <= 1).map(|(_, at)| known[at].clone());
+        let tab = tab
+            .filter(|(fit, _)| *fit <= 1)
+            .map(|(_, at)| known[at].clone());
         ui.tabs_seen = known;
-        if let Some(tab) = tab.filter(|t| ui.name_now(t).and_then(|n| fit(&n, query)).is_some_and(|f| f <= 1)) {
+        if let Some(tab) = tab.filter(|t| {
+            ui.name_now(t)
+                .and_then(|n| fit(&n, query))
+                .is_some_and(|f| f <= 1)
+        }) {
             return to_tab(ui, &tab);
         }
     }
-    let tabs = if sure { Vec::new() } else { all_tabs(ui, &windows) };
+    let tabs = if sure {
+        Vec::new()
+    } else {
+        all_tabs(ui, &windows)
+    };
     let tab = best(tabs.iter().map(|t| t.name.as_str()), query);
     match (window, tab) {
         (Some((fit, at)), tab) if tab.is_none_or(|(t, _)| fit <= t) => {
@@ -91,7 +109,10 @@ pub fn to(ui: &mut Ui, query: &str) -> Result<(), String> {
             up(*window, title)
         }
         (_, Some((_, at))) => to_tab(ui, &tabs[at]),
-        _ => Err(format!("no window or tab is called {query:?}. {}", there_are(&windows, &tabs))),
+        _ => Err(format!(
+            "no window or tab is called {query:?}. {}",
+            there_are(&windows, &tabs)
+        )),
     }
 }
 
@@ -150,9 +171,15 @@ fn there_are(windows: &[(HWND, String)], tabs: &[Tab]) -> String {
         let names: Vec<String> = names.iter().take(25).map(|n| clip(n, 50)).collect();
         names.join(" | ")
     };
-    let mut out = format!("windows: {}", some(windows.iter().map(|(_, t)| t.as_str()).collect()));
+    let mut out = format!(
+        "windows: {}",
+        some(windows.iter().map(|(_, t)| t.as_str()).collect())
+    );
     if !tabs.is_empty() {
-        out += &format!("; tabs: {}", some(tabs.iter().map(|t| t.name.as_str()).collect()));
+        out += &format!(
+            "; tabs: {}",
+            some(tabs.iter().map(|t| t.name.as_str()).collect())
+        );
     }
     out
 }
@@ -197,7 +224,10 @@ mod tests {
                 assert_eq!(found, None);
             } else {
                 let (fit, at) = found.unwrap();
-                assert!(fit == 0 && squash(&titles[at]) == squash(&wanted), "{wanted:?} {titles:?}");
+                assert!(
+                    fit == 0 && squash(&titles[at]) == squash(&wanted),
+                    "{wanted:?} {titles:?}"
+                );
             }
         });
     }
