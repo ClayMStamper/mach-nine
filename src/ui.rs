@@ -133,6 +133,41 @@ fn mark(control: &Control) -> u64 {
     hash.finish()
 }
 
+/// What fits, in order. What is on screen has first claim on the room, and
+/// what is scrolled out of sight shares the rest, from the end nearest to it.
+fn within(lines: &[(bool, String)], most: usize) -> (String, usize) {
+    let mut room = most;
+    let mut keep = vec![false; lines.len()];
+    let mut claim = |i: usize| {
+        if lines[i].1.len() <= room {
+            room -= lines[i].1.len();
+            keep[i] = true;
+        }
+    };
+    (0..lines.len())
+        .filter(|&i| lines[i].0)
+        .for_each(&mut claim);
+    let first = lines.iter().position(|l| l.0).unwrap_or(0);
+    let last = lines.iter().rposition(|l| l.0).unwrap_or(0);
+    let mut unseen: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].0).collect();
+    // Below the fold comes before what was already scrolled past.
+    unseen.sort_by_key(|&i| {
+        if i > last {
+            i - last
+        } else {
+            lines.len() + i.abs_diff(first)
+        }
+    });
+    unseen.into_iter().for_each(&mut claim);
+    let out = lines
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(l, _)| l.1.as_str())
+        .collect();
+    (out, keep.iter().filter(|k| !**k).count())
+}
+
 fn says_busy(control: &Control) -> bool {
     let name = squash(&control.name);
     let word = [
@@ -485,10 +520,14 @@ impl Ui {
             .iter()
             .filter(|l| matches!(l, Line::Control(id) if self.controls[id].kind == "tab"))
             .count();
-        let mut out = String::new();
+        let mut lines: Vec<(bool, String)> = Vec::new();
         let mut hidden = 0;
         let mut last_name = String::new();
         for line in &reading.lines {
+            let in_sight = match line {
+                Line::Text(_) => true,
+                Line::Control(id) => self.controls[id].visible,
+            };
             let line = match line {
                 Line::Text(text) => format!("{:?}\n", clip(text, 400)),
                 Line::Control(id) => {
@@ -510,12 +549,10 @@ impl Ui {
                     format!("[{id}] {}\n", c.describe(false))
                 }
             };
-            if out.len() + line.len() > MAX_VIEW {
-                hidden += 1;
-            } else {
-                out += &line;
-            }
+            lines.push((in_sight, line));
         }
+        let (mut out, left_out) = within(&lines, MAX_VIEW);
+        hidden += left_out;
         if hidden > 0 {
             out += &format!("({hidden} more not listed; use see with find)\n");
         }
@@ -1043,6 +1080,23 @@ fn read(element: &IUIAutomationElement) -> Option<Control> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_on_screen_is_never_crowded_out() {
+        let mut lines: Vec<(bool, String)> = (0..500)
+            .map(|i| (false, format!("[{i}] button (off screen)\n")))
+            .collect();
+        lines.push((true, "\"the reply\"\n".into()));
+        lines.push((false, "[501] button \"Submit\" (off screen)\n".into()));
+        let (out, left_out) = within(&lines, 400);
+        assert!(
+            out.len() <= 400 && out.contains("the reply") && out.contains("Submit"),
+            "{out}"
+        );
+        assert_eq!(out.lines().count() + left_out, lines.len());
+        // With room for all, nothing changes.
+        assert_eq!(within(&lines, 100_000).1, 0);
+    }
 
     #[test]
     fn hosts_come_from_web_addresses_only() {

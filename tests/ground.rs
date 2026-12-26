@@ -443,7 +443,7 @@ fn nothing_is_typed_into_a_window_that_jumps_in_front() {
             .status();
     });
     let r = tools.act(
-        json!([{"do": "click", "el": id}, {"do": "wait", "ms": 3000}, {"do": "key", "text": "9"}]),
+        json!([{"do": "click", "el": id}, {"do": "wait", "text": "Display is", "ms": 8000}, {"do": "key", "text": "9"}]),
     );
     // Waiting is a pause, not a choice of window, so the key must not follow.
     assert!(

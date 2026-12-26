@@ -449,21 +449,17 @@ impl Server {
 
     /// Watches for something without bothering the model.
     fn wait(&mut self, step: &Value, text: &str) -> Result<(), String> {
-        if text.is_empty() && step["ms"].is_null() {
-            self.ui.ready(ms(15_000), || !self.stopped());
-            return Ok(());
-        }
         let gone = step["gone"].as_bool().unwrap_or(false);
         let most = ms(step["ms"].as_u64().unwrap_or(15_000).min(1_800_000));
+        if text.is_empty() {
+            self.ui.ready(most, || !self.stopped());
+            return Ok(());
+        }
         let start = Instant::now();
         let mut away: Option<Instant> = None;
         while start.elapsed() < most {
             if self.stopped() {
                 return Err(TAKEN_OVER.into());
-            }
-            if text.is_empty() {
-                sleep(ms(30));
-                continue;
             }
             let look = Instant::now();
             let there = self.ui.shows(text);
@@ -477,9 +473,6 @@ impl Server {
             }
             // Never spend more than a third of the time looking.
             sleep((look.elapsed() * 2).clamp(ms(40), ms(1000)));
-        }
-        if text.is_empty() {
-            return Ok(());
         }
         let state = if gone {
             "is still on screen"
