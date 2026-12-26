@@ -356,11 +356,25 @@ fn the_first_look_at_a_new_window_finds_its_page() {
 }
 
 /// The browser around a page asks nothing, though it has a field of its own.
-/// A window that never answers, as of a program that has frozen.
-fn frozen() {
+/// A window that never answers, as of a program that has frozen. It has to go
+/// with its test: whoever asks a window of its own process waits without end.
+struct Frozen(
+    std::sync::mpsc::Sender<()>,
+    Option<std::thread::JoinHandle<()>>,
+);
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+        let _ = self.1.take().map(std::thread::JoinHandle::join);
+    }
+}
+
+fn frozen() -> Frozen {
     use windows::Win32::UI::WindowsAndMessaging::*;
     let (tell, told) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let (thaw, thawed) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
         let window = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE,
@@ -379,11 +393,13 @@ fn frozen() {
         };
         tell.send(window.is_ok()).unwrap();
         // It has a queue, and nobody will ever look into it.
-        loop {
-            std::thread::park();
+        let _ = thawed.recv();
+        if let Ok(window) = window {
+            let _ = unsafe { DestroyWindow(window) };
         }
     });
     assert!(told.recv().unwrap());
+    Frozen(thaw, Some(thread))
 }
 
 /// One frozen program once kept a search for a tab busy for nine minutes.
@@ -394,7 +410,7 @@ fn a_frozen_window_holds_nothing_up() {
     let _browser = Browser::with_tabs(&[site.url("/desk/One/two"), site.url("/desk/Three/four")]);
     let mut tools = Tools::start("");
     tools.go_to("Three");
-    frozen();
+    let _frozen = frozen();
     let times: Vec<Duration> = (0..3)
         .map(|_| {
             let r = tools.act(json!([{"do": "focus", "text": "zz no such window zz"}]));
