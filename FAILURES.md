@@ -1,0 +1,83 @@
+# What can go wrong
+
+Every way this program is known to be able to fail, what it does about it, and the
+test that brings it about on purpose. A failure may end in the right result or in a
+plain refusal. It may never end in silence, or in input landing in the wrong place.
+
+**Found** marks those that a test, a log or a reading of the code showed to be real
+in version 0.4, and that 0.5 fixes. Tests are in `src/` unless a file is named.
+
+## The wrong place
+
+| What happens | What it does | Test |
+| --- | --- | --- |
+| Another program comes to the front between two steps | Stops; nothing is typed | `ground`: nothing_is_typed_into_a_window_that_jumps_in_front, a_program_that_arrives_between_two_turns |
+| Another window **of the same program** does. **Found** | The same. It used to look only at the program | `roam`: another_window_of_the_same_program |
+| A window arrives in the middle of a long text. **Found** | Typing stops within 16 characters, and says how far it got | `faults`: a_window_that_arrives_in_the_middle_of_a_text |
+| Calculator, Settings and other Store apps all look like one program. **Found** | Each is told by the app inside the frame, for guards and permissions alike | `roam`: any_tab_of_any_window |
+| A window that was just minimized still counts as in front. **Found** | It is restored before it is used | `roam`: a_window_put_away |
+| A program run as administrator is in front and will not give way. **Found** | The wanted window is minimized and restored, which does bring it up | not brought about: it takes an administrator. It came up by itself, in 17 tests |
+| "[7]" or "1" is taken for part of some title. **Found** | Too vague: only a whole title or a whole word will do | the_window_that_is_meant |
+| "page 1" also fits "page 10" | Whole titles and whole words come first | the_window_that_is_meant, a_title_always_finds_itself |
+| The page moves, redraws, or is covered as it is clicked | Aims again; refuses if covered | `ground`: a_button_that_moves, a_banner_in_the_way, a_control_from_a_page_that_is_gone |
+| A browser draws its own alert over the page, and answers "the page" when asked what is there. **Found** | The alert can be read and pressed, and stops what was planned for the page | `faults`: an_alert_in_the_way |
+| Ctrl, Shift or Alt is held down. **Found** | Let go of first, or words become commands | `faults`: a_key_that_is_held_down |
+| A place outside the picture is clicked. **Found** | Refused | numbers_are_whole_and_places_are_in_the_picture |
+| A program runs as administrator, or the PC is locked. **Found** | Says so. Windows drops such input without a word | not brought about: it takes an administrator |
+
+## The wrong answer
+
+| What happens | What it does | Test |
+| --- | --- | --- |
+| "No" picks "Not applicable", or nothing picks the only option. **Found** | A beginning only counts if it is whole words; nothing means nothing | an_option_is_chosen_only_when_it_is_the_one_meant, the_order_of_a_list_never_decides |
+| A search offers "United States Minor Outlying Islands" a moment before "United States". **Found** | Something merely close has to hold still first | `faults`: every_odd_field |
+| Two options with the same name. **Found** | Neither, if they are in two places | not brought about |
+| A field changes, forgets, or refuses what it is given | Read back, and reported as it reads | `faults`: every_odd_field |
+| A tab in an answer moves to the next field, which gets the rest. **Found** | Becomes spaces in a form | `faults`: every_odd_field |
+| Line ends from an old Mac are lost, or rich text swaps spaces. **Found** | Taken for what they are | a_page_may_format_a_phone_number, what_a_field_holds |
+| 31 April. **Found** | Refused | dates_are_year_first_and_possible |
+| Notepad loses or doubles characters that are typed fast. **Found** | Real keys where there are any; for the rest it watches each one land | `roam`: a_text_editor_is_a_field |
+| A text editor's page looks like a web page, so its text was never told. **Found** | It is a field | `roam`: a_text_editor_is_a_field |
+| A list's options contain the marks that a kept path is written with. **Found** | Replaced, and still found | a_way_tells_what_every_list_offers |
+| A field takes at most 5 characters, and is set to 7 | **Not caught.** Windows does not say what the limit is, and the page shows all 7 | none |
+
+## Done twice, or not at all
+
+| What happens | What it does | Test |
+| --- | --- | --- |
+| A list item has a tab in it. **Found** | Recognized next time. It used to be done again on every run | an_item_with_tabs_in_it |
+| A crash leaves half a line in the ledger. **Found** | The next line starts on its own | a_line_cut_short_by_a_crash |
+| The ledger cannot be read. **Found** | Everything is left for the user to check. It used to start from nothing | a_ledger_that_cannot_be_read |
+| A list saved by an old PowerShell, in UTF-16. **Found** | Read | lists_are_read_however, `front`: a_list_saved_by_an_old_powershell |
+| Claude dies after Submit was pressed | "Uncertain", and never tried again by itself | `front`: a_claude_that_dies_costs_one_item |
+
+## Without a yes
+
+| What happens | What it does | Test |
+| --- | --- | --- |
+| Enter in a terminal, the Run box or the Start menu runs what was typed. **Found** | Asks, and shows the line. It used to ask only before opening a shell | `faults`: nothing_runs_in_a_terminal |
+| Enter hides in a row of keys, or goes by another name (`ctrl+m`, `alt+s`). **Found** | Asks all the same | enter_and_space_can_send, `faults`: nothing_runs_in_a_terminal |
+| Nobody answers | That is a no | `ground`: nothing_is_submitted_without_a_yes |
+
+## Falling silent
+
+| What happens | What it does | Test |
+| --- | --- | --- |
+| The front end is killed in the middle of a step. **Found** | The tool server goes too, at once, and the next run tidies up. It used to work on alone, for up to half an hour | `front`: nothing_outlives_the_front_end |
+| Claude says nothing for three minutes. **Found** | A list gives up that item; a single task says so | `front`: a_silent_claude_is_given_up |
+| Claude dies in a conversation. **Found** | Another takes its place | `front`: another_claude_takes_over |
+| One bad byte, or noise between the lines. **Found** | Passed over. It used to be taken for the end | `front`: noise_between_the_lines, `faults`: no_call_however_mangled |
+| Something in the tool server breaks. **Found** | That call fails, and the next one gets its chance | `faults`: no_call_however_mangled |
+| A call comes as text, as one step, or half nonsense | Taken if it is clear, refused whole if not | steps_are_taken_however_they_come |
+| `watch` cannot have its hotkey. **Found** | Refuses to start. It used to run with no way to stop it | none: seen by hand |
+| No monitor is on. **Found** | No picture, rather than an empty one that ends the conversation | no_monitor_means_no_picture |
+
+## Known and left
+
+- One tool server in 13 runs ended without a word during a task. Claude started
+  another and finished correctly. It has not happened again since every process
+  began to record how it ends, so the cause is not known.
+- A field's length limit, as above.
+- Two programs that ask a browser what is under a point at the same moment get each
+  other's answers. The pilot then refuses to click rather than guess, so a screen
+  reader running beside it may slow it down.

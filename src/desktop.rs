@@ -214,7 +214,7 @@ pub fn open(target: &str) -> Result<(), String> {
         (window, title(window))
     };
     let before = look();
-    let there_already: Vec<isize> = windows().iter().map(|(w, _)| w.0 as isize).collect();
+    let all_before = windows();
     // If the Claude app is in front already, its window need not change at all.
     let there = target.starts_with("claude:") && program(before.0).eq_ignore_ascii_case("claude");
     let most = Duration::from_millis(if there { 700 } else { 4000 });
@@ -227,10 +227,7 @@ pub fn open(target: &str) -> Result<(), String> {
             .stderr(std::process::Stdio::null())
             .spawn();
         started.map_err(|e| format!("could not start {:?}: {e}", browser[0]))?;
-        let start = Instant::now();
-        while look() == before && start.elapsed() < Duration::from_secs(8) {
-            sleep(Duration::from_millis(30));
-        }
+        await_page(&browser[0], &all_before, Duration::from_secs(8));
         return Ok(());
     }
     let result = unsafe {
@@ -246,10 +243,14 @@ pub fn open(target: &str) -> Result<(), String> {
     if result.0 as isize <= 32 {
         return Err(format!("Windows could not open {target:?}"));
     }
+    if let (true, Some(command)) = (web, page_window(&target)) {
+        await_page(&command[0], &all_before, most);
+        return Ok(());
+    }
     let start = Instant::now();
     while look() == before && start.elapsed() < most {
         // Windows may keep a new window behind the one in use.
-        let behind = |w: &HWND| *w != before.0 && !there_already.contains(&(w.0 as isize));
+        let behind = |w: &HWND| *w != before.0 && !all_before.iter().any(|(b, _)| b == w);
         if start.elapsed() > Duration::from_millis(500)
             && let Some(new) = windows().into_iter().map(|(w, _)| w).find(behind)
         {
@@ -259,6 +260,34 @@ pub fn open(target: &str) -> Result<(), String> {
         sleep(Duration::from_millis(30));
     }
     Ok(())
+}
+
+/// Waits until a window of this browser is new or shows something else, and sees to
+/// it that it is in front. Whatever else comes to the front is not the page.
+fn await_page(browser: &str, before: &[(HWND, String)], most: Duration) {
+    let browser = browser.to_lowercase();
+    let is_page = |w: HWND| browser.contains(&program(w).to_lowercase());
+    let start = Instant::now();
+    while start.elapsed() < most {
+        let front = unsafe { GetForegroundWindow() };
+        let changed: Vec<HWND> = windows()
+            .into_iter()
+            .filter(|w| !before.contains(w) && is_page(w.0))
+            .map(|(w, _)| w)
+            .collect();
+        if changed.contains(&front) {
+            return;
+        }
+        // Windows may keep a new window behind the one in use.
+        let new = |w: &&HWND| !before.iter().any(|(b, _)| b == *w);
+        if start.elapsed() > Duration::from_millis(500)
+            && let Some(page) = changed.iter().find(new).or(changed.first())
+        {
+            bring(*page);
+            return;
+        }
+        sleep(Duration::from_millis(30));
+    }
 }
 
 /// How to open a page in a window of its own, if this browser can.
@@ -355,14 +384,38 @@ pub fn open_apart(address: &str, slot: usize) -> Result<HWND, String> {
 /// Brings a window to the front and makes sure that it is there.
 pub fn bring(window: HWND) -> bool {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(1500) {
+    let mut around = 0;
+    while start.elapsed() < Duration::from_millis(2500) {
         // One that has just been put away can still have the front.
         if unsafe { GetForegroundWindow() == window && !IsIconic(window).as_bool() } {
             return true;
         }
         activate(window);
         sleep(Duration::from_millis(20));
+        // A program run as administrator does not give up the front to us. But a
+        // window that is being restored takes it.
+        if start.elapsed() > Duration::from_millis(300 + 600 * around) {
+            around += 1;
+            let zoomed = unsafe { IsZoomed(window) }.as_bool();
+            unsafe {
+                let _ = ShowWindow(window, SW_MINIMIZE);
+                let _ = ShowWindow(window, if zoomed { SW_SHOWMAXIMIZED } else { SW_RESTORE });
+            }
+            let front = unsafe { GetForegroundWindow() };
+            let now = program(front);
+            crate::trace::event("brought the long way", serde_json::json!({"front": now}));
+            // Restoring is animated, and asking again at once would undo it.
+            let asked = Instant::now();
+            while asked.elapsed() < Duration::from_millis(250)
+                && unsafe { GetForegroundWindow() } != window
+            {
+                sleep(Duration::from_millis(10));
+            }
+        }
     }
+    let front = unsafe { GetForegroundWindow() };
+    let front = program(front);
+    crate::trace::event("not brought", serde_json::json!({"front": front}));
     false
 }
 
@@ -778,19 +831,51 @@ pub fn one_line_end(text: &str) -> String {
 /// Types text as Unicode, so keyboard layout does not matter. Stops when told
 /// to, and when another window comes to the front: the rest is not meant for it.
 pub fn type_text(text: &str) -> Result<(), String> {
-    type_seeing(text, &mut |_| false)
+    type_seeing(text, &mut |_| None)
 }
 
-/// The same, for a field that can be read. `landed` waits until everything typed
-/// so far is there, and says whether it is: time alone does not tell, as a
-/// program may be busy with what came before.
-pub fn type_seeing(text: &str, landed: &mut dyn FnMut(&str) -> bool) -> Result<(), String> {
+/// The same, for a field that can be read. `lost` waits until everything typed so
+/// far is there, and says how many UTF-16 units of its end never came, or `None`
+/// if it cannot tell. Time alone does not tell: a program may be busy with what
+/// came before, and Notepad now and then drops the end of a burst.
+pub fn type_seeing(text: &str, lost: &mut dyn FnMut(&str) -> Option<usize>) -> Result<(), String> {
     let text = one_line_end(text);
     let front = unsafe { GetForegroundWindow() };
     let units: Vec<u16> = text.encode_utf16().collect();
     free_hands();
     let layout = layout_of(front);
-    for (i, &unit) in units.iter().enumerate() {
+    let so_far = |to: usize| String::from_utf16_lossy(&units[..to]);
+    let mut again = 0;
+    let mut i = 0;
+    loop {
+        // Programs with a layout are not browsers, and those are the ones that lose
+        // characters. Each burst is looked at before the next.
+        let late = |u: u16| u != 9 && u != 10 && layout.is_some_and(|l| key_for(u, l).is_none());
+        let second = |at: usize| units.get(at).is_some_and(|u| (0xdc00..0xe000).contains(u));
+        let next_late = units.get(i).is_some_and(|u| late(*u));
+        let was_late = i > 0 && late(units[i - 1]);
+        if i > 0 && layout.is_some() && !second(i) {
+            let burst = i % 16 == 0 || i == units.len();
+            if burst || next_late || was_late {
+                match lost(&so_far(i)) {
+                    Some(0) => {}
+                    Some(n) if again < 5 => {
+                        again += 1;
+                        i -= n.min(i);
+                        crate::trace::event("typed again", serde_json::json!({"units": n}));
+                        continue;
+                    }
+                    _ if next_late || was_late => sleep(LATE),
+                    _ => {}
+                }
+            }
+        } else if second(i) && layout.is_some() {
+            // The two halves of one character go together.
+            sleep(LATE);
+        }
+        let Some(&unit) = units.get(i) else {
+            return Ok(());
+        };
         if i % 16 == 0 {
             if stopped() {
                 return Err(TAKEN_OVER.into());
@@ -805,6 +890,7 @@ pub fn type_seeing(text: &str, landed: &mut dyn FnMut(&str) -> bool) -> Result<(
             }
             sleep(Duration::from_millis(4));
         }
+        i += 1;
         let key = match unit {
             // Shift+Enter: a new line that never sends or submits anything.
             10 => {
@@ -827,21 +913,12 @@ pub fn type_seeing(text: &str, landed: &mut dyn FnMut(&str) -> bool) -> Result<(
             None if layout.is_some() => {
                 // No key has this one. Such programs look at the character late,
                 // so the next must not have arrived by then.
-                let so_far = |to: usize| String::from_utf16_lossy(&units[..to]);
-                // The two halves of one character go together.
-                let second = (0xdc00..0xe000).contains(&unit);
-                if second || !landed(&so_far(i)) {
-                    sleep(LATE);
-                }
                 send(&[keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE)]);
                 send(&[keyboard(
                     VIRTUAL_KEY(0),
                     unit,
                     KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
                 )]);
-                if (0xd800..0xdc00).contains(&unit) || !landed(&so_far(i + 1)) {
-                    sleep(LATE);
-                }
             }
             None => send(&[
                 keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE),
@@ -849,7 +926,6 @@ pub fn type_seeing(text: &str, landed: &mut dyn FnMut(&str) -> bool) -> Result<(
             ]),
         }
     }
-    Ok(())
 }
 
 pub const TAKEN_OVER: &str = "the user took over. Stop now and say where you got to.";

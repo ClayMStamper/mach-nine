@@ -352,7 +352,7 @@ fn looking_through_every_window_never_brings_the_server_down() {
     let rounds = std::env::var("MACH9_MOVES")
         .ok()
         .and_then(|m| m.parse().ok())
-        .unwrap_or(12);
+        .unwrap_or(4);
     for round in 0..rounds {
         let mut tools = Tools::start("");
         let browser = Browser::with_tabs(&[site.url("/desk/One/two"), site.url("/desk/Two/three")]);

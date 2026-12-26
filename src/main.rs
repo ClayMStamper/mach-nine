@@ -34,10 +34,10 @@ fn main() {
     if args.first().is_some_and(|a| a == "trace") {
         return trace::show(args.get(1).map(String::as_str));
     }
-    let role = match args.first().map(String::as_str) {
-        Some(role @ ("mcp" | "watch")) => role,
-        _ => "front",
-    };
+    let first = args.first().map(String::as_str);
+    let role = first
+        .filter(|r| ["mcp", "watch"].contains(r))
+        .unwrap_or("front");
     trace::start(role);
     desktop::live_no_longer_than_parent();
     match role {

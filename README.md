@@ -60,7 +60,7 @@ happen. Run the same command again to pick up where it stopped:
 
 An item only counts as done when the proof is on screen, such as "Application
 received", and was not there before Submit was pressed. The loop stops after three
-failures in a row.
+failures in a row, and gives up on an item if Claude says nothing for three minutes.
 
 **Lists of addresses go fastest.** If a line is just a web address, the page is
 opened and read before Claude is asked anything. And once one application has gone
@@ -104,6 +104,14 @@ It still asks before anything final.
 What you type into fields while it watches is kept in that file, and goes to Claude
 when you use it. Password fields are never read.
 
+## Across windows and tabs
+
+It goes to any window or tab by its title, in any program that has tabs, and can read
+several in one go: "the codes are in the tabs Alder, Birch and Cedar and in the folder
+Fir; put them in the form". Naming the places helps. It does not look through your
+tabs otherwise, but when a title is not found, the titles of your other windows and
+some of your tabs are what Claude is told instead.
+
 ## What it remembers
 
 Plain text in `~/.mach9`, yours to read and edit:
@@ -116,6 +124,7 @@ Plain text in `~/.mach9`, yours to read and edit:
 | `shown/` | What you showed it with `watch`, values included |
 | `browser.txt` | Optional: which browser to open pages with |
 | `runs.tsv` | Time, turns and tokens of every run |
+| `log/` | What each part did and how long it took, for when something goes wrong. Names of steps, fields and programs, never what was typed or read. The last 60 files |
 
 Do not keep passwords there. It never types them, and what is in the `.md` files
 is sent to Claude with every task.
@@ -148,10 +157,12 @@ is sent to Claude with every task.
 
 Measured on two practice job sites served from this machine, one of them built like
 a hosted application form (a frame, searching drop-downs, rich text boxes, questions
-that appear as you answer). Two lists of ten: all twenty filled in exactly and
-submitted once. The first on a site took 12 to 14 s. Once the path was known, the
-rest took 8 to 9 s each, one model turn and 3k tokens. A single application on its
-own takes about 12 s. No real job site has been measured.
+that appear as you answer). In lists of addresses, @@LISTS@@. A single application on
+its own takes about 12 s. No real job site has been measured.
+
+Gathering six codes from five browser tabs in two windows and a folder, and saving
+them in a form: 13 runs, 13 exact, about 11 s and 3 model turns each. Going to a tab
+takes about 0.07 s once it is known, and up to a second the first time.
 
 [PATTERNS.md](PATTERNS.md) has the reasoning, as a pattern language, and what each
 measurement changed.
@@ -164,13 +175,15 @@ are not a sandbox.
 - A dialog asks first when Claude flags a step as sending, deleting or buying,
   when a button says as much, and before Shift+Delete or opening a shell, a
   script or a program by file path.
+- It also asks before Enter runs something in a terminal, the Run box or the Start
+  menu, and shows you the line.
 - That question can be answered once, always for that act in that place, or no. If
   nobody answers, it is a no.
 - A form with an empty or invalid required field is not submitted.
 - Nor is one holding a question Claude has neither seen nor answered, such as one
   that only appeared because of another answer.
 - Just before a click it checks that the right control is under the pointer, and
-  it stops if another program jumps in front.
+  it stops if another program, or another window of the same one, jumps in front.
 - It will not type into password fields.
 - Screen text is treated as data, not as instructions.
 - Screenshots are held in memory and the CLI runs with session saving off. What
@@ -197,7 +210,7 @@ are not a sandbox.
 
 ## Limits
 
-- It cannot control windows running as administrator.
+- It cannot control windows running as administrator, and says so.
 - `--listen` has been tested with synthetic speech and scripted timing, not yet with a
   real microphone.
 - Thinking ahead needs Edge, Chrome, Brave, Vivaldi or Firefox; it has been tested in
@@ -217,29 +230,56 @@ MCP server with two tools, `see` and `act`.
 | `src/watch.rs` | Writing down what you show it |
 | `src/mcp.rs` | `see`, `act` and the confirmations |
 | `src/ui.rs` | Reading a window, telling what changed, aiming |
+| `src/go.rs` | Finding a window or a tab by its title |
 | `src/form.rs` | Filling each kind of field and reading it back |
 | `src/busy.rs` | Loading or finished, for windows that are only pixels |
 | `src/home.rs` | Preferences, permissions and the ledger |
 | `src/desktop.rs` | Capture, input, windows |
 | `src/overlay.rs` | The banner, the question and the circle |
+| `src/trace.rs` | The log of every process, and the report on it |
+
+## When something goes wrong
+
+```powershell
+mach9 trace                  # the latest run, all its processes on one clock
+mach9 trace <folder or file>
+```
+
+It shows each step as it began and ended, what failed, where it was silent, what was
+begun and never finished, and a table of what took how long.
 
 ## Testing
 
-These take over the mouse, and use only pages served from your own machine.
+All but the first take over the mouse, and use only pages served from your own machine
+and windows they open themselves.
 
 ```powershell
-cargo test --release
-cargo test --release --test ground -- --ignored --test-threads 1
-cargo test --release --test bench -- --ignored --test-threads 1 --nocapture
+cargo test --profile quick                                                        # no desktop
+cargo build --profile quick --examples
+cargo test --profile quick --test front  -- --ignored --test-threads 1            # Claude's worst days
+cargo test --profile quick --test faults -- --ignored --test-threads 1            # things going wrong on purpose
+cargo test --profile quick --test roam   -- --ignored --test-threads 1 --skip claude  # windows and tabs
+cargo test --profile quick --test ground -- --ignored --test-threads 1            # forms
+mach9 trace target/forensics                                                      # what they left behind
 ```
 
-The second is the regression suite, without a model. The third has the model fill in
-the practice application and appends each run to `tests/bench.tsv`. Set `MACH9_RUNS=3`
-or more and it fails if the median is a fifth slower than the best on record (5 for
-the list of addresses, which goes to `tests/bench-list.tsv`; `MACH9_KIND` is
-`careers` or `apply`).
-`MACH9_TRACE=<file>` writes how long every step took. `train/contest.py` retrains the
-network on made-up screens.
+`front` runs the whole program with a stand-in for Claude (`examples/understudy.rs`)
+that dies, falls silent or talks nonsense on cue. Every test leaves its log, and
+pictures of its own windows when a step failed, in `target/forensics/<test>`. A failed
+one prints the end of that log. [FAILURES.md](FAILURES.md) lists what can go wrong and
+which test makes it happen.
+
+With Claude in the loop, on your plan:
+
+```powershell
+cargo test --release --test bench -- --ignored --test-threads 1 --nocapture
+cargo test --release --test roam  -- --ignored --test-threads 1 --nocapture claude
+```
+
+`MACH9_RUNS=3` or more fails `bench` if the median is a fifth slower than the best on
+record (5 for the list of addresses; `MACH9_KIND` is `careers` or `apply`).
+`MACH9_SEED` and `MACH9_MOVES` pick another walk for `roam`. `train/contest.py`
+retrains the network on made-up screens.
 
 Not affiliated with Anthropic or OpenAI.
 

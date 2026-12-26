@@ -287,7 +287,6 @@ fn sort_of(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct Report {
     pub text: String,
     /// Per kind of work: how often, and the 50th and 95th percentile and most.
@@ -306,7 +305,7 @@ pub fn report(at: &Path) -> Report {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let who = name.splitn(2, '-').nth(1).unwrap_or("?").to_string();
+        let who = name.split_once('-').map_or("?", |(_, who)| who).to_string();
         let text = std::fs::read(&file).unwrap_or_default();
         for line in String::from_utf8_lossy(&text).lines() {
             // The last line of a process that was killed may be half a line.
@@ -419,11 +418,64 @@ pub fn report(at: &Path) -> Report {
     }
 }
 
-/// `mach9 trace [folder or file]`: the latest run, unless told otherwise.
+/// Every test of a suite, the ones with something to tell first, and what each
+/// kind of work took over all of them.
+fn suite(at: &Path, cases: &[PathBuf]) -> String {
+    let mut told: Vec<(usize, String)> = Vec::new();
+    let mut all: BTreeMap<String, Vec<(usize, f64, f64, f64)>> = BTreeMap::new();
+    for case in cases {
+        let report = report(case);
+        let name = case.file_name().unwrap_or_default().to_string_lossy();
+        let slow = report.spans.iter().filter(|(n, _)| n.starts_with("step"));
+        let slow = slow.max_by(|a, b| a.1.3.total_cmp(&b.1.3));
+        let slow = slow.map_or(String::new(), |(n, s)| format!("slowest {n} {:.0} ms", s.3));
+        let died = report.text.matches("· crash").count() + report.text.matches("· panic").count();
+        told.push((
+            died * 1000 + report.unfinished,
+            format!(
+                "{name:<66}{:>4} refused{:>3} cut off{died:>3} died  {slow}\n",
+                report.failures, report.unfinished
+            ),
+        ));
+        for (name, span) in report.spans {
+            all.entry(name).or_default().push(span);
+        }
+    }
+    told.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut out = format!("{} tests in {}\n\n", cases.len(), at.display());
+    out.extend(told.into_iter().map(|(_, line)| line));
+    out += &format!(
+        "\n{:<28}{:>7}{:>16}{:>12}{:>9}\n",
+        "ms", "times", "usual median", "worst 95%", "most"
+    );
+    for (name, spans) in all {
+        let times: usize = spans.iter().map(|s| s.0).sum();
+        let mut medians: Vec<f64> = spans.iter().map(|s| s.1).collect();
+        medians.sort_by(f64::total_cmp);
+        let worst =
+            |of: fn(&(usize, f64, f64, f64)) -> f64| spans.iter().map(of).fold(0.0, f64::max);
+        out += &format!(
+            "{name:<28}{times:>7}{:>16.1}{:>12.1}{:>9.1}\n",
+            percentile(&medians, 0.5),
+            worst(|s| s.2),
+            worst(|s| s.3)
+        );
+    }
+    out
+}
+
+/// `mach9 trace [folder or file]`: the latest run, unless told otherwise. A
+/// folder of folders is a suite of tests.
 pub fn show(at: Option<&str>) {
     let at = at.map_or_else(|| crate::home::dir().join("log"), PathBuf::from);
-    let report = report(&at);
-    print!("{}", report.text);
+    let entries = std::fs::read_dir(&at).into_iter().flatten().flatten();
+    let mut cases: Vec<PathBuf> = entries.map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    cases.sort();
+    if cases.is_empty() {
+        print!("{}", report(&at).text);
+    } else {
+        print!("{}", suite(&at, &cases));
+    }
 }
 
 #[cfg(test)]

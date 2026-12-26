@@ -45,7 +45,7 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
 
 fn decode(bytes: &[u8]) -> String {
     let wide = |of: fn([u8; 2]) -> u16| {
-        let units = bytes[2..].chunks_exact(2).map(|p| of([p[0], p[1]]));
+        let units = bytes[2..].as_chunks::<2>().0.iter().map(|p| of(*p));
         String::from_utf16_lossy(&units.collect::<Vec<u16>>())
     };
     match bytes {

@@ -24,6 +24,8 @@ pub fn fit(title: &str, query: &str) -> Option<u8> {
         return None;
     }
     let (bare_title, bare) = (plain(&title), plain(&query));
+    // Two letters, or the number of a control, are part of almost anything.
+    let vague = bare.is_ascii() && bare.chars().filter(|c| c.is_alphabetic()).count() < 3;
     // "Report - Notepad" is called Report, and is in Notepad.
     let parts = |s: &str| {
         let one = s
@@ -38,6 +40,8 @@ pub fn fit(title: &str, query: &str) -> Option<u8> {
         Some(1)
     } else if whole_words(&title, &query) {
         Some(2)
+    } else if vague {
+        None
     } else if !bare.is_empty() && format!(" {bare_title} ").contains(&format!(" {bare} ")) {
         Some(3)
     } else if title.contains(&query) {
@@ -100,7 +104,7 @@ pub fn to(ui: &mut Ui, query: &str) -> Result<(), String> {
     let tabs = if sure {
         Vec::new()
     } else {
-        all_tabs(ui, &windows)
+        all_tabs(ui, &windows, query)
     };
     let tab = best(tabs.iter().map(|t| t.name.as_str()), query);
     match (window, tab) {
@@ -153,12 +157,28 @@ fn to_tab(ui: &mut Ui, tab: &Tab) -> Result<(), String> {
     Err(format!("the tab {:?} would not come up", tab.name))
 }
 
-fn all_tabs(ui: &mut Ui, windows: &[(HWND, String)]) -> Vec<Tab> {
-    let all: Vec<HWND> = windows.iter().map(|(w, _)| *w).collect();
-    let mut tabs = trace::time("find tabs", || ui.tabs_of(&all));
+/// Windows of programs that are known for their tabs.
+const TABBED: &[&str] = &[
+    "Chrome_WidgetWin_1",
+    "MozillaWindowClass",
+    "CabinetWClass",
+    "Notepad",
+    "CASCADIA_HOSTING_WINDOW_CLASS",
+];
+
+/// Every tab there is, or enough of them: programs that are not known for tabs
+/// are only asked if nobody else has one like it.
+fn all_tabs(ui: &mut Ui, windows: &[(HWND, String)], query: &str) -> Vec<Tab> {
+    let known = |w: &HWND| TABBED.contains(&desktop::class(*w).as_str());
+    let (likely, others): (Vec<HWND>, Vec<HWND>) = windows.iter().map(|(w, _)| *w).partition(known);
+    let mut tabs = trace::time("find tabs", || ui.tabs_of(&likely));
+    if best(tabs.iter().map(|t| t.name.as_str()), query).is_none() {
+        tabs.extend(trace::time("find more tabs", || ui.tabs_of(&others)));
+    }
     // One tab is the window itself.
-    let lone: Vec<HWND> = all
-        .into_iter()
+    let lone: Vec<HWND> = windows
+        .iter()
+        .map(|(w, _)| *w)
         .filter(|w| tabs.iter().filter(|t| t.window == *w).count() == 1)
         .collect();
     tabs.retain(|t| !lone.contains(&t.window));
@@ -209,6 +229,9 @@ mod tests {
             ("", None),
             ("  ", None),
             ("...", None),
+            ("0", None),
+            ("[1]", None),
+            ("ge", None),
         ] {
             assert_eq!(pick(query), found, "{query:?}");
         }
@@ -236,6 +259,7 @@ mod tests {
     fn words_in_other_scripts_have_edges_too() {
         assert_eq!(fit("Größe 1", "größe"), Some(2));
         assert_eq!(fit("Größen", "größe"), Some(4));
+        assert_eq!(fit("漢字テスト", "漢字"), Some(4));
         assert_eq!(fit("設定", "設定"), Some(0));
         assert_eq!(fit("🎉 party", "🎉"), Some(2));
     }

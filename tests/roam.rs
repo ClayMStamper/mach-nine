@@ -29,6 +29,12 @@ impl Chance {
     }
 }
 
+/// Starts something that goes its own way from there.
+fn launch(program: &str, with: &std::path::Path) {
+    let mut child = Command::new(program).arg(with).spawn().unwrap();
+    std::thread::spawn(move || child.wait());
+}
+
 /// Somewhere to go, and words that are only there.
 struct Place {
     title: String,
@@ -82,7 +88,7 @@ fn town(tools: &mut Tools) -> Town {
     let folder = tools.home.join("roamfolder");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("giraffe-list.txt"), "a list").unwrap();
-    Command::new("explorer").arg(&folder).spawn().unwrap();
+    launch("explorer", &folder);
     places.push(Place {
         title: "roamfolder".into(),
         words: "giraffe-list".into(),
@@ -284,7 +290,7 @@ fn a_text_editor_is_a_field_like_any_other() {
     let desk = Desk::clear(&["Notepad"]);
     let file = tools.home.join("mach9-roam-note.txt");
     std::fs::write(&file, "The word here is okapi77").unwrap();
-    Command::new("notepad").arg(&file).spawn().unwrap();
+    launch("notepad", &file);
     tools.go_to("mach9-roam-note");
     let r = tools.act(json!([{"do": "read"}]));
     assert!(r.text.contains("okapi77"), "{}", r.text);
@@ -373,7 +379,7 @@ fn claude_gathers_what_is_scattered() {
         let folder = stage.home.join(names[5]);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(format!("code {}.txt", codes[5])), "").unwrap();
-        Command::new("explorer").arg(&folder).spawn().unwrap();
+        launch("explorer", &folder);
         std::thread::sleep(Duration::from_secs(4));
         let task = format!(
             "Six codes are on screen in different places. {} each have a browser tab of that name, in one of two windows. \

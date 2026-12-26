@@ -259,7 +259,8 @@ fn the_usual_log_tells_what_happened_and_not_what_was_said() {
     assert!(!all.contains(secret), "{all}");
     for part in [
         "step wait",
-        "step fill",
+        // The step itself is refused if a window out of reach is in front.
+        "\"do\":\"fill\"",
         "call see",
         "round over",
         "\"error\"",

@@ -222,7 +222,7 @@ fn test_name() -> String {
                 .lines()
                 .filter_map(|l| l.split_once(": "))
                 .map(|(_, f)| f.trim());
-            let ours = ours.filter(|f| {
+            let mut ours = ours.filter(|f| {
                 f.starts_with("ground::")
                     || f.starts_with("front::")
                     || f.starts_with("bench::")
@@ -230,8 +230,7 @@ fn test_name() -> String {
                     || f.starts_with("faults::")
             });
             let own = ours
-                .filter(|f| !f.contains("::common::"))
-                .last()
+                .rfind(|f| !f.contains("::common::"))
                 .unwrap_or("unknown");
             own.trim_end_matches("::{{closure}}").replace("::", "-")
         }

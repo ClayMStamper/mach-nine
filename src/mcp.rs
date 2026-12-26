@@ -868,22 +868,25 @@ impl Server {
         }
         let field = before.as_ref().filter(|c| c.kind == "edit");
         let solid = |s: &str| s.split_whitespace().collect::<String>();
-        let mut hopeless = false;
+        let first = field.and_then(crate::ui::value_now);
+        // A long document takes long to read, and one that changes what it is given
+        // never holds just that.
+        let mut hopeless = first.as_ref().is_none_or(|v| v.len() > 50_000);
         desktop::type_seeing(text, &mut |so_far| {
-            let Some(field) = field.filter(|_| !hopeless) else {
-                return false;
-            };
+            let field = field.filter(|_| !hopeless)?;
             let (start, wanted) = (Instant::now(), solid(so_far));
+            let mut last = None;
             while start.elapsed() < ms(600) {
-                match crate::ui::value_now(field) {
-                    Some(now) if solid(&now).contains(&wanted) => return true,
-                    Some(_) => sleep(ms(5)),
-                    None => break,
+                let now = crate::ui::value_now(field)?;
+                if solid(&now).contains(&wanted) {
+                    return Some(0);
                 }
+                last = Some(now);
+                sleep(ms(5));
             }
-            // A field that changes what it is given never holds just that.
-            hopeless = true;
-            false
+            let lost = end_lost(first.as_deref()?, &last?, so_far);
+            hopeless = lost.is_none();
+            lost
         })?;
         // Where the field can be read, make sure the words arrived.
         if let Some(field) = before.filter(|c| c.kind == "edit") {
@@ -1479,9 +1482,36 @@ pub fn serve() {
     }
 }
 
+/// How many UTF-16 units of the end of what was typed are missing from a field, if
+/// that is all that is wrong with it.
+fn end_lost(before: &str, now: &str, typed: &str) -> Option<usize> {
+    let plain = |s: &str| desktop::one_line_end(s).replace('\u{a0}', " ");
+    let (before, now, typed) = (plain(before), plain(now), plain(typed));
+    let came = now.chars().count().checked_sub(before.chars().count())?;
+    let all = typed.chars().count();
+    let there: String = typed.chars().take(came).collect();
+    let missing: String = typed.chars().skip(came).collect();
+    (came < all && now.contains(&there)).then(|| missing.encode_utf16().count())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_lost_end_is_typed_again() {
+        for (before, now, typed, lost) in [
+            ("one", "one\rsecond ", "\nsecond line, ", Some(6)),
+            ("one", "one", "ab🎉", Some(4)),
+            ("one end", "one ab end", "ab cd", Some(2)),
+            ("one", "one ab", " ab", None),
+            ("one", "one acd", " abcd", None),
+            ("selected", "ab", "abcd", None),
+            ("", "Ab", "abc", None),
+        ] {
+            assert_eq!(end_lost(before, now, typed), lost, "{now:?} {typed:?}");
+        }
+    }
 
     #[test]
     fn risky_names_match_whole_words_only() {

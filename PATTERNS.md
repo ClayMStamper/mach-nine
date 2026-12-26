@@ -230,6 +230,43 @@ right answer is known, and accept no change that is slower or less exact there.
 
 ---
 
+## 14a. The black box ★★
+
+**What goes wrong once in twenty runs has always just gone wrong when nobody was
+looking.**
+
+So every process writes down what it does before it does it, one line at a time, on a
+clock they all share. A run that hangs or dies has then still told how far it got, and
+the report puts first what was begun and never ended. By default it holds no words
+that were typed or read. A test keeps those too, but never of a window that was there
+before the test.
+
+*In (14). The log finds the fault, and (15) keeps it found.*
+
+## 15. Bring it about ★★
+
+**A guard that has never been needed is only a hope. But the days when it is needed
+cannot be waited for.**
+
+So each way of failing is brought about on purpose, by something that does nothing
+else: a page whose fields all misbehave, a stand-in for Claude that dies on cue, a
+window that arrives in the middle of a sentence. What cannot be brought about is
+written down as such.
+
+*[FAILURES.md](FAILURES.md) is the list. Random input finds what nobody thought of.*
+
+## 16. Go by name ★★
+
+**People have dozens of windows and tabs. Looking for one costs a turn for every
+look, and pressing Ctrl+Tab until it comes up is worse.**
+
+So the model says where, and the program finds it: windows first, then the tabs of
+all windows at once, whole names before parts of names. What was found is remembered.
+Reading is a step like any other, so one breath (4) can go through ten places and come
+back with all ten.
+
+*If nothing has that name, say what there is (6), and touch nothing.*
+
 ## Log
 
 **v1.** Written before the second round of code. Patterns 1, 4, 10 and 13 exist in
@@ -320,4 +357,30 @@ Measured and left out: **acting while the model is still writing.** It would sav
 half a second a page, and two parties would have to agree on which steps were
 already done. That is a bad trade next to "never press Submit twice".
 
-@@V4@@
+**v4.** Three conflicts from v3, and what became of them.
+
+- *While the model thinks, the hands are idle* → 2c. Two rounds abreast: lists of 15
+  went from 8 to 9 s an item to a median of 4.3 s on the hosted form and 5.4 s on the
+  two-page one, all 30 exact.
+- *Showing is easier than telling* → 2d. Shown once by hand, the form was filled in for
+  somebody else in 11.8 s.
+- *People talk before they have finished thinking* → 13a. The first step came 1.2 s
+  after the first pause, and "do not send it" at the end was obeyed.
+
+**v5.** Nothing new for the user but 16. The rest was looking for trouble.
+
+- **The black box paid for itself on the first evening.** A test had failed 17 times in
+  20 for reasons that were guessed at twice, wrongly. The log showed the answers
+  alternating, true and false: the pilot and the watcher were asking the browser what
+  was under a point at the same moment, and each got the other's answer.
+- **Time is not proof.** Notepad lost characters at 8 ms, at 16 ms, and even at 30 when
+  it was still busy with the ones before. Watching each one land was right, and no
+  slower. This is (8) and (9) again, for typing.
+- **Reading the code found the worst ones.** A tab in a list item meant that it was
+  applied for again on every run. No test had ever had a tab in it.
+- **Going to a tab** took 1.6 s, one window after another; asked all at once, with what
+  was found remembered, 0.07 s.
+- **One breath got longer.** Six codes from six places: the model now asks for all
+  seven windows in its first call, and is done in three turns.
+- **A tool server was lost once in 13 runs**, without a word. It has not happened again
+  since each process says how it ends. That is still open.
