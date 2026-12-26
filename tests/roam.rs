@@ -312,6 +312,49 @@ fn a_text_editor_is_a_field_like_any_other() {
     assert_eq!(saved, "The word here is okapi77\nsecond line, 漢字 🎉");
 }
 
+/// A browser can be read before the page in it can. That must not pass for the page.
+#[test]
+#[ignore = "drives the desktop"]
+fn the_first_look_at_a_new_window_finds_its_page() {
+    let site = Site::start();
+    for i in 0..setting("MACH9_MOVES", 6) {
+        let urls: Vec<String> = ["Topaz", "Beryl", "Onyx"]
+            .iter()
+            .map(|n| site.url(&format!("/desk/{n}{i}/holds{n}{i}")))
+            .collect();
+        let _browser = Browser::with_tabs(&urls);
+        // Another one covers it, and nobody has looked at it yet.
+        let _over = Browser::open(&site.url("/desk/Cover/nothing"));
+        while !windows()
+            .iter()
+            .any(|w| w.title.contains(&format!("Topaz{i}")))
+            || !windows().iter().any(|w| w.title.starts_with("Cover"))
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        let mut tools = Tools::start("");
+        let steps: Vec<Value> = ["Topaz", "Beryl", "Onyx"]
+            .iter()
+            .flat_map(|n| {
+                [
+                    json!({"do": "focus", "text": format!("{n}{i}")}),
+                    json!({"do": "read"}),
+                ]
+            })
+            .collect();
+        let r = tools.act(json!(steps));
+        for name in ["Topaz", "Beryl", "Onyx"] {
+            assert!(
+                r.text.contains(&format!("holds{name}{i}")),
+                "{name}{i}: {}",
+                r.text
+            );
+        }
+        println!("three new tabs in {:?}", r.took);
+    }
+}
+
 /// The browser around a page asks nothing, though it has a field of its own.
 #[test]
 #[ignore = "drives the desktop"]

@@ -700,7 +700,12 @@ impl Server {
                 // A page in a tab that was asleep takes a moment to draw.
                 let start = Instant::now();
                 self.ui.refresh();
-                while self.ui.sparse() && start.elapsed() < ms(1500) && !self.stopped() {
+                // The browser around it says enough by itself to look like something.
+                let browser = desktop::is_browser(self.ui.window());
+                while (self.ui.sparse() || browser && !self.ui.address.contains("://"))
+                    && start.elapsed() < ms(1500)
+                    && !self.stopped()
+                {
                     sleep(ms(60));
                     self.ui.refresh();
                 }

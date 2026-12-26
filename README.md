@@ -157,11 +157,14 @@ is sent to Claude with every task.
 
 Measured on two practice job sites served from this machine, one of them built like
 a hosted application form (a frame, searching drop-downs, rich text boxes, questions
-that appear as you answer). In lists of addresses, @@LISTS@@. A single application on
-its own takes about 12 s. No real job site has been measured.
+that appear as you answer). Two lists of fifteen addresses: all thirty filled in exactly
+and submitted once. The first on a site took about 12 s and the second 7 to 10. After
+that the median was 4.2 s on the hosted form and 5.6 s on the other, one model turn and
+3k tokens each. Once, Claude took 12 s longer to reply. A single application on its own
+takes about 12 s. No real job site has been measured.
 
 Gathering six codes from five browser tabs in two windows and a folder, and saving
-them in a form: 13 runs, 13 exact, about 11 s and 3 model turns each. Going to a tab
+them in a form: 25 runs, 25 exact. The last six took 10 to 12 s and 3 model turns each. Going to a tab
 takes about 0.07 s once it is known, and up to a second the first time.
 
 [PATTERNS.md](PATTERNS.md) has the reasoning, as a pattern language, and what each
@@ -215,6 +218,8 @@ are not a sandbox.
   real microphone.
 - Thinking ahead needs Edge, Chrome, Brave, Vivaldi or Firefox; it has been tested in
   Edge. With any other browser, lists go one item at a time.
+- It cannot tell that a field takes only so many characters. See
+  [FAILURES.md](FAILURES.md) for this and everything else known to go wrong.
 - It looks at one monitor at a time: the one with the active window.
 
 ## How it fits together

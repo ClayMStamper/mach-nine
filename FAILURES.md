@@ -41,6 +41,7 @@ in version 0.4, and that 0.5 fixes. Tests are in `src/` unless a file is named.
 | A new page is waited for, and something else comes to the front. **Found** | Only a window of the browser counts | `ground`: a_page_is_opened_and_read |
 | A list's options, or a question's name, contain the marks that a kept path is written with. **Found** | Replaced or passed over, and still found | a_way_tells_what_every_list_offers |
 | A field takes at most 5 characters, and is set to 7 | **Not caught.** Windows does not say what the limit is, and the page shows all 7 | none |
+| A browser can be read a moment before the page in it, and its own buttons pass for the page. **Found** | Waits for the page | `roam`: claude_gathers shows it as an extra turn. the_first_look checks it without Claude, but does not bring it about: the old version passes too |
 
 ## Done twice, or not at all
 
@@ -75,7 +76,7 @@ in version 0.4, and that 0.5 fixes. Tests are in `src/` unless a file is named.
 
 ## Known and left
 
-- One tool server in 13 runs ended without a word during a task. Claude started
+- One tool server in 28 such runs ended without a word during a task. Claude started
   another and finished correctly. It has not happened again since every process
   began to record how it ends, so the cause is not known.
 - A field's length limit, as above.

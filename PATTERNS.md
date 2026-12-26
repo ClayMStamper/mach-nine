@@ -391,5 +391,7 @@ already done. That is a bad trade next to "never press Submit twice".
   was found remembered, 0.07 s.
 - **One breath got longer.** Six codes from six places: the model now asks for all
   seven windows in its first call, and is done in three turns.
-- **A tool server was lost once in 13 runs**, without a word. It has not happened again
+- **A tool server was lost once in 28 runs**, without a word. It has not happened again
   since each process says how it ends. That is still open.
+- **An extra turn is a clue.** Four rounds in six took one more than they needed. The log
+  showed the browser read before the page in it was there.

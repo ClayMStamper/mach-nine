@@ -361,9 +361,14 @@ fn await_page(browser: &str, before: &[(HWND, String)], most: Duration) {
     }
 }
 
+const BROWSERS: &[&str] = &["msedge", "chrome", "brave", "vivaldi", "firefox"];
+
+pub fn is_browser(window: HWND) -> bool {
+    BROWSERS.contains(&program(window).to_lowercase().as_str())
+}
+
 /// How to open a page in a window of its own, if this browser can.
 pub fn page_window(address: &str) -> Option<Vec<String>> {
-    const KNOWN: &[&str] = &["msedge", "chrome", "brave", "vivaldi", "firefox"];
     if in_its_own_app(address) != address {
         return None;
     }
@@ -386,7 +391,7 @@ pub fn page_window(address: &str) -> Option<Vec<String>> {
     })?;
     let program = command[0].to_lowercase();
     let program = program.rsplit(['\\', '/']).next()?.trim_end_matches(".exe");
-    if !KNOWN.contains(&program) {
+    if !BROWSERS.contains(&program) {
         return None;
     }
     if !command

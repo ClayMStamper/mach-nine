@@ -14,3 +14,15 @@
 0.5b	25	true	11.5	11.4s · 3 turns · 12.2k tokens · 3.7s acting
 0.5b	26	true	10.6	10.5s · 3 turns · 12.2k tokens · 3.7s acting
 0.5b	27	true	11.5	11.4s · 3 turns · 12.2k tokens · 3.8s acting
+v0.5.0	40	true	10.5	10.4s · 3 turns · 13.2k tokens · 3.4s acting
+v0.5.0	41	true	14.9	14.8s · 4 turns · 20.2k tokens · 4.0s acting
+v0.5.0	42	true	14.8	14.8s · 4 turns · 19.1k tokens · 3.7s acting
+v0.5.0	43	true	14.2	14.2s · 4 turns · 18.8k tokens · 3.9s acting
+v0.5.0	44	true	14.3	14.3s · 4 turns · 18.8k tokens · 4.0s acting
+v0.5.0	45	true	11.4	11.4s · 3 turns · 13.2k tokens · 3.3s acting
+v0.5.0b	40	true	9.8	9.7s · 3 turns · 13.1k tokens · 3.0s acting
+v0.5.0b	41	true	10.6	10.5s · 3 turns · 12.2k tokens · 3.1s acting
+v0.5.0b	42	true	10.2	10.2s · 3 turns · 12.2k tokens · 3.2s acting
+v0.5.0b	43	true	11.6	11.5s · 3 turns · 12.2k tokens · 3.1s acting
+v0.5.0b	44	true	10.7	10.6s · 3 turns · 12.2k tokens · 3.3s acting
+v0.5.0b	45	true	10.0	9.9s · 3 turns · 12.2k tokens · 3.3s acting
