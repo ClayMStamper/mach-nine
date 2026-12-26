@@ -34,8 +34,18 @@ fn main() {
     if args.first().is_some_and(|a| a == "trace") {
         return trace::show(args.get(1).map(String::as_str));
     }
-    if args.first().is_some_and(|a| a == "--version" || a == "-V") {
-        return println!("mach9 {}", env!("CARGO_PKG_VERSION"));
+    // Words that people and models try first must not be taken for a task.
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--version" | "-V" | "version"] => {
+            return println!("mach9 {}", env!("CARGO_PKG_VERSION"));
+        }
+        ["guide" | "--guide"] => {
+            use std::io::Write;
+            // Whoever reads it may close the pipe early.
+            let _ = std::io::stdout().write_all(include_bytes!("../GUIDE.md"));
+            return;
+        }
+        _ => {}
     }
     if let [act, window] = args.as_slice()
         && act == "raise"

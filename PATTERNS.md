@@ -267,6 +267,17 @@ back with all ten.
 
 *If nothing has that name, say what there is (6), and touch nothing.*
 
+## 17. Instructions that travel with the tool ★
+
+**Whoever drives this may be another model, in a session that knows nothing of it. What is
+written elsewhere goes stale; what is not found is not read.**
+
+So the guide is part of the program and prints itself, and a skill does no more than find
+it. It says first what is not the driver's to decide (12), and there is a dry run to check
+against, because being told to be careful is not the same as being able to look.
+
+*Words that a newcomer tries first, like `help`, must not be taken for a task.*
+
 ## Log
 
 **v1.** Written before the second round of code. Patterns 1, 4, 10 and 13 exist in
@@ -395,3 +406,10 @@ already done. That is a bad trade next to "never press Submit twice".
   since each process says how it ends. That is still open.
 - **An extra turn is a clue.** Four rounds in six took one more than they needed. The log
   showed the browser read before the page in it was there.
+
+**v6.** For the first trial on real sites, driven by somebody else's session. Three fresh
+sessions were given the skill and a stand-in for the program. One lacked answers, and
+asked for them. One had them for one country and not another, and held that job back. One
+found an application that might have been sent, and did not send it again. Watching them
+still changed the guide: one had made a second list for its trial, and with it a second
+ledger, which is how a job gets sent twice.

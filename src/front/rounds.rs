@@ -103,7 +103,8 @@ impl Line {
         write("hold", "")
             .and_then(|()| write("turn", &turn))
             .map_err(|e| e.to_string())?;
-        pilot.open(&item, Some(self.opened), session.events.clone());
+        let page = page_of(&item).unwrap_or(&item);
+        pilot.open(page, Some(self.opened), session.events.clone());
         self.opened += 1;
         self.waiting.push_back(Ahead {
             pilot,
@@ -154,6 +155,22 @@ fn close(window: Option<isize>) {
     }
 }
 
+/// The items in a list, and those that are there again with other notes.
+pub fn items_of(file: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let text = home::read_text(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let (mut items, mut twice) = (Vec::<String>::new(), Vec::new());
+    let lines = text.lines().map(str::trim);
+    for line in lines.filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let name = home::known_as(line);
+        match items.iter().find(|i| home::known_as(i) == name) {
+            None => items.push(line.to_string()),
+            Some(first) if first != line => twice.push(name.to_string()),
+            Some(_) => {}
+        }
+    }
+    Ok((items, twice))
+}
+
 pub fn run(session: &mut Session, events: &Receiver<Event>) -> Result<i32, String> {
     let mut line = Line {
         waiting: VecDeque::new(),
@@ -178,17 +195,13 @@ fn go_through(
     line: &mut Line,
 ) -> Result<i32, String> {
     let task = session.options.task.clone();
-    let (ledger, mut items) = match &session.options.each {
+    let (ledger, mut items): (Ledger, VecDeque<String>) = match &session.options.each {
         Some(file) => {
-            let text = home::read_text(file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let lines = text.lines().map(str::trim);
-            let mut items: VecDeque<String> = VecDeque::new();
-            for line in lines.filter(|l| !l.is_empty() && !l.starts_with('#')) {
-                if !items.iter().any(|i| i == line) {
-                    items.push_back(line.to_string());
-                }
+            let (items, twice) = items_of(file)?;
+            for item in twice {
+                println!("  ! {item} is in the list twice; only the first is done");
             }
-            (Ledger::beside(file), items)
+            (Ledger::beside(file), items.into())
         }
         None => {
             let rounds = session.options.repeat.unwrap_or(1);

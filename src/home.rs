@@ -74,8 +74,11 @@ pub fn sweep(temp: &Path) {
 
 // ---------------------------------------------------------------- rules
 
-/// Every `.md` file in the home folder, for the prompt.
-pub fn rules() -> String {
+/// How many characters of the user's own files go with every task.
+pub const MOST_RULES: usize = 20_000;
+
+/// Every `.md` file in the home folder.
+pub fn rule_files() -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir())
         .into_iter()
         .flatten()
@@ -84,8 +87,14 @@ pub fn rules() -> String {
         .filter(|path| path.extension().is_some_and(|e| e == "md"))
         .collect();
     files.sort();
+    files
+}
+
+/// What is in them, for the prompt.
+pub fn rules() -> String {
+    let files = rule_files();
     let text: Vec<String> = files.iter().filter_map(|f| read_text(f).ok()).collect();
-    text.join("\n").chars().take(20_000).collect()
+    text.join("\n").chars().take(MOST_RULES).collect()
 }
 
 pub fn remember(rule: &str) -> std::io::Result<()> {
@@ -168,6 +177,16 @@ pub enum Past {
     Uncertain,
 }
 
+/// What an item is known by. An address can be followed by ` | ` and notes for that
+/// item, and changing those must not make it a new one.
+pub fn known_as(item: &str) -> &str {
+    let web = item.starts_with("https://") || item.starts_with("http://");
+    match item.split_once(" | ") {
+        Some((address, _)) if web => address.trim(),
+        _ => item,
+    }
+}
+
 /// An item as the ledger has it: tabs are what it divides its lines with.
 fn in_a_line(item: &str) -> String {
     item.replace(['\t', '\n', '\r'], " ")
@@ -214,11 +233,11 @@ impl Ledger {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Past::Never,
             Err(_) => return Past::Uncertain,
         };
-        let item = in_a_line(item);
+        let item = in_a_line(known_as(item));
         let last = text.lines().rev().find_map(|line| {
             let mut parts = line.split('\t');
             let (_, status, name) = (parts.next()?, parts.next()?, parts.next()?);
-            (name == item).then(|| status.to_string())
+            (known_as(name) == item).then(|| status.to_string())
         });
         match last.as_deref() {
             Some("done") => Past::Finished,
@@ -232,7 +251,7 @@ impl Ledger {
             .elapsed()
             .unwrap_or_default()
             .as_secs();
-        let (item, note) = (in_a_line(item), in_a_line(note));
+        let (item, note) = (in_a_line(known_as(item)), in_a_line(note));
         append(&self.0, &format!("{when}\t{status}\t{item}\t{note}"))
     }
 }
@@ -264,6 +283,26 @@ mod tests {
         ledger.write("done", item, "thanks").unwrap();
         assert_eq!(ledger.past(item), Past::Finished);
         assert_eq!(ledger.past("https://a.test/1"), Past::Never);
+        let _ = std::fs::remove_file(ledger.path());
+    }
+
+    #[test]
+    fn notes_do_not_make_an_item_a_new_one() {
+        let ledger = ledger("notes");
+        let address = "https://a.test/jobs/1";
+        ledger
+            .write("done", &format!("{address} | resume: D:\\a.pdf"), "thanks")
+            .unwrap();
+        for item in [
+            address.to_string(),
+            format!("{address} | resume: D:\\b.pdf"),
+        ] {
+            assert_eq!(ledger.past(&item), Past::Finished, "{item}");
+        }
+        assert_eq!(ledger.past("https://a.test/jobs/12"), Past::Never);
+        // Only an address has notes. Elsewhere a bar may be all that sets two apart.
+        assert_eq!(known_as("Ada | Engineer"), "Ada | Engineer");
+        assert_eq!(known_as("https://a.test/?a=1|2"), "https://a.test/?a=1|2");
         let _ = std::fs::remove_file(ledger.path());
     }
 

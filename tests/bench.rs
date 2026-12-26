@@ -394,6 +394,109 @@ fn list_run(stop_at: Option<f32>) {
     }
 }
 
+/// What GUIDE.md tells others to do: one application without submitting it, then the
+/// rest, each with the resume that its line names.
+#[test]
+#[ignore = "drives the desktop and uses your Claude plan"]
+fn the_way_the_guide_says() {
+    let site = Site::start();
+    let home = std::env::temp_dir().join(format!("mach9-guide-{}", site.port));
+    let folder = home.join("my resumes");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = |name: &str| {
+        std::fs::write(folder.join(name), "%PDF-1.4 practice").unwrap();
+        folder.join(name).display().to_string()
+    };
+    // Submitting is allowed, so that only the task holds it back the first time.
+    let allowed = format!("127.0.0.1:{} | click | submit application\n", site.port);
+    std::fs::write(home.join("allowed.txt"), allowed).unwrap();
+    std::fs::write(home.join("applications.md"),
+        "Job applications. My name is Ada Practice, ada@example.test, 512 555 0147, Austin, Texas, United States. No links. \
+         Work authorization: United States yes, no sponsorship now or later. Any other country: ask me. \
+         Resume: use the file named on the job's line in the list. 8 years of experience. Earliest start: 2027-02-01. \
+         Engines shipped with: Unreal Engine and Godot only. Why I want to work there: \"I like fast, careful tools.\" \
+         Anything else to add: \"No.\" Gender: decline to say. No newsletters or other emails. \
+         Agreeing that what I sent is true: yes.").unwrap();
+    let browser = Browser::open(&site.url("/elsewhere"));
+    std::fs::write(home.join("browser.txt"), browser.settings()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let list = home.join("jobs.txt");
+    let lines = [
+        format!(
+            "{} | resume: {}",
+            site.url("/careers/71"),
+            file("Systems.pdf")
+        ),
+        format!(
+            "{} | resume: {}",
+            site.url("/careers/82"),
+            file("Unreal.docx (1).pdf")
+        ),
+        format!(
+            "{} | resume: {}",
+            site.url("/careers/93"),
+            file("Systems.pdf")
+        ),
+    ];
+    let run = |lines: String, args: &[&str], task: &str| {
+        std::fs::write(&list, lines).unwrap();
+        let start = Instant::now();
+        let out = mach9()
+            .args(args)
+            .args(["--each", list.to_str().unwrap(), task])
+            .env("MACH9_HOME", &home)
+            .env("MACH9_ASK_SECONDS", "5")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        println!(
+            "{:.1}s, exit {:?}\n{text}",
+            start.elapsed().as_secs_f32(),
+            out.status.code()
+        );
+        (out.status.code(), text)
+    };
+    let one = format!("{}\n# {}\n# {}\n", lines[0], lines[1], lines[2]);
+    let review = "Fill in the whole application for {} but do not submit it. At the end, finish with ask, so that I can look it over.";
+    let (code, text) = run(one.clone(), &["--dry-run"], review);
+    assert!(code == Some(0) && text.contains("1 to do"), "{text}");
+    let (code, text) = run(one, &[], review);
+    assert!(code == Some(1) && text.contains("ask:"), "{text}");
+    assert_eq!(site.received(), [], "it was not to submit");
+    // The form is still there for the user to read, filled in.
+    let mut tools = Tools::start("");
+    tools.go_to("Gameplay Engineer");
+    let form = tools.see().text;
+    assert!(
+        form.contains("\"Ada\"") && form.contains("Systems.pdf"),
+        "{form}"
+    );
+    drop(tools);
+
+    let rest = format!("# {}\n{}\n{}\n", lines[0], lines[1], lines[2]);
+    let (code, text) = run(rest, &[], "Apply for {}");
+    assert_eq!(code, Some(0), "{text}");
+    let sent: Vec<(String, String)> = site
+        .received()
+        .iter()
+        .map(|(id, sent)| {
+            (
+                id.clone(),
+                sent["resume"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    let want = [("82", "Unreal.docx (1).pdf"), ("93", "Systems.pdf")];
+    assert_eq!(sent, want.map(|(a, b)| (a.to_string(), b.to_string())));
+    for (id, sent) in site.received() {
+        let right =
+            sent["authorized"] == "Yes" && sent["sponsor"] == "No" && sent["updates"] == false;
+        assert!(right, "{id}: {sent}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Two tasks typed one after the other at the prompt. Neither has anything to
 /// read back, so each should end with its act, and the second must not trip over
 /// what is left of the first.

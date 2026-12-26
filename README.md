@@ -33,6 +33,7 @@ mach9 remember "My resume is D:\me\resume.pdf"
 | Option | Effect |
 | --- | --- |
 | `--each <file>` | Do the task once per line of a file. `{}` stands for the line |
+| `--dry-run` | Check the list, your details and the files they name, and stop. Touches nothing |
 | `--one-by-one` | In a list of addresses, do not open and plan the next page early |
 | `--listen` | Talk to it. See below |
 | `--like <name>` | Go by what you showed it under that name. Works with lists too |
@@ -46,6 +47,21 @@ mach9 remember "My resume is D:\me\resume.pdf"
 Run it from an ordinary terminal, not one opened as administrator.
 
 Set `MACH9_CLAUDE` if `claude.exe` is not on your `PATH`.
+
+## Let another Claude drive it
+
+Any model or script that can run a command can use it. `mach9 guide` prints
+[GUIDE.md](GUIDE.md), which is written for them: what to ask you first, what is only yours
+to decide, how to check a list with `--dry-run`, and what each outcome means.
+
+For Claude Code there is a skill that finds the guide by itself. From a copy of this
+repository, once:
+
+```powershell
+Copy-Item -Recurse -Force skills\mach-nine "$HOME\.claude\skills\"
+```
+
+Then, in a new session: "Use Mach Nine to apply to these jobs".
 
 ## Loops
 
@@ -62,7 +78,11 @@ An item only counts as done when the proof is on screen, such as "Application
 received", and was not there before Submit was pressed. The loop stops after three
 failures in a row, and gives up on an item if Claude says nothing for three minutes.
 
-**Lists of addresses go fastest.** If a line is just a web address, the page is
+A line can carry notes for that item, such as which resume to use:
+`https://jobs.example.com/123 | resume: D:\me\Systems.pdf`. The item is known by its
+address, so changing the notes does not do it again.
+
+**Lists of addresses go fastest.** If a line is a web address, with notes or without, the page is
 opened and read before Claude is asked anything. And once one application has gone
 through on a site, the names of its fields and buttons are kept as a path, so the
 next one there can usually be done in a single turn.
@@ -231,6 +251,7 @@ MCP server with two tools, `see` and `act`.
 | --- | --- |
 | `src/front.rs` | The prompt, the CLI process, hotkey, talking and stopping |
 | `src/front/rounds.rs` | Lists and repeats, two rounds abreast |
+| `src/front/dry.rs` | What `--dry-run` says |
 | `src/ears.rs` | Speech, recognized on this PC |
 | `src/watch.rs` | Writing down what you show it |
 | `src/mcp.rs` | `see`, `act` and the confirmations |
