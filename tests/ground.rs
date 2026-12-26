@@ -268,7 +268,7 @@ fn wrong_values_are_refused_with_a_reason() {
     );
     let id = id_of(&view, "\"Country\"");
     let r = tools.act(json!([{"do": "fill", "fields": {id: "united k"}}]));
-    assert!(!r.failed && r.text.contains("United Kingdom"), "{}", r.text);
+    assert!(r.failed && r.text.contains("offered: United"), "{}", r.text);
     let r = tools.act(json!([{"do": "click", "el": 99999}]));
     assert!(r.failed && r.text.contains("there is no"), "{}", r.text);
 }

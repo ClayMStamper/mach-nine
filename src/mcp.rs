@@ -674,7 +674,9 @@ impl Server {
                     self.ui.refresh();
                 }
                 let find = Some(text).filter(|t| !squash(t).is_empty());
+                self.ui.page_only = true;
                 let read = self.look(false, true, find);
+                self.ui.page_only = false;
                 self.reads.extend(read);
                 return Ok(());
             }

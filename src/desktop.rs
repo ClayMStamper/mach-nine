@@ -358,7 +358,8 @@ pub fn open_apart(address: &str, slot: usize) -> Result<HWND, String> {
 pub fn bring(window: HWND) -> bool {
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(1500) {
-        if unsafe { GetForegroundWindow() } == window {
+        // One that has just been put away can still have the front.
+        if unsafe { GetForegroundWindow() == window && !IsIconic(window).as_bool() } {
             return true;
         }
         activate(window);
@@ -729,6 +730,33 @@ fn is_start(window: HWND) -> bool {
     )
 }
 
+/// How long Notepad takes to look at a character that no key types, with room to
+/// spare: at 8 ms most texts lost one, at 16 one in twelve, at 30 none.
+const LATE: Duration = Duration::from_millis(30);
+
+/// The key that types a character on the layout of the window in front, for
+/// programs that lose track of characters without one. Browsers do not, and
+/// there a layout could only get in the way.
+fn key_for(unit: u16, layout: HKL) -> Option<(VIRTUAL_KEY, bool)> {
+    let code = unsafe { VkKeyScanExW(unit, layout) } as u16;
+    let (key, held) = (VIRTUAL_KEY(code & 0xff), code >> 8);
+    // Only a plain key, or one with Shift. Never one that waits for another.
+    let waits = unsafe { MapVirtualKeyExW(key.0 as u32, MAPVK_VK_TO_CHAR, Some(layout)) } >> 31 != 0;
+    (code != u16::MAX && held <= 1 && !waits).then_some((key, held == 1))
+}
+
+/// The layout to type with, or none if characters are to be sent as they are.
+fn layout_of(window: HWND) -> Option<HKL> {
+    if matches!(class(window).as_str(), "Chrome_WidgetWin_1" | "MozillaWindowClass") {
+        return None;
+    }
+    let layout = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(window, None)) };
+    // Chinese, Japanese and Korean compose words out of keys.
+    let composes = matches!(layout.0 as usize & 0x3ff, 0x04 | 0x11 | 0x12);
+    let capitals = unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 1 != 0;
+    (!composes && !capitals).then_some(layout)
+}
+
 /// The same text with one kind of line end.
 pub fn one_line_end(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
@@ -741,6 +769,7 @@ pub fn type_text(text: &str) -> Result<(), String> {
     let front = unsafe { GetForegroundWindow() };
     let units: Vec<u16> = text.encode_utf16().collect();
     free_hands();
+    let layout = layout_of(front);
     for (i, &unit) in units.iter().enumerate() {
         if i % 16 == 0 {
             if stopped() {
@@ -765,11 +794,24 @@ pub fn type_text(text: &str) -> Result<(), String> {
             9 => Some(VK_TAB),
             _ => None,
         };
-        match key {
-            Some(key) => send(&[
-                keyboard(key, 0, KEYBD_EVENT_FLAGS(0)),
-                keyboard(key, 0, KEYEVENTF_KEYUP),
-            ]),
+        let plain = layout.and_then(|l| key_for(unit, l));
+        match key.map(|k| (k, false)).or(plain) {
+            Some((key, shift)) => {
+                let shift = |flags| shift.then(|| keyboard(VK_SHIFT, 0, flags));
+                let mut all: Vec<INPUT> = shift(KEYBD_EVENT_FLAGS(0)).into_iter().collect();
+                all.push(keyboard(key, 0, KEYBD_EVENT_FLAGS(0)));
+                all.push(keyboard(key, 0, KEYEVENTF_KEYUP));
+                all.extend(shift(KEYEVENTF_KEYUP));
+                send(&all);
+            }
+            None if layout.is_some() => {
+                // No key has this one. Such programs look at the character late,
+                // so the next must not have arrived by then.
+                sleep(LATE);
+                send(&[keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE)]);
+                send(&[keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]);
+                sleep(LATE);
+            }
             None => send(&[
                 keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE),
                 keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),

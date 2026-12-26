@@ -45,6 +45,7 @@ const TITLES: &[&str] = &[
 ];
 
 fn town(tools: &mut Tools) -> Town {
+    Desk::sweep("roamfolder - ");
     let desk = Desk::clear(&["CabinetWClass", "title:Calculator"]);
     let site = Site::start();
     let page = |i: usize| {
@@ -63,7 +64,7 @@ fn town(tools: &mut Tools) -> Town {
     Command::new("explorer").arg(&folder).spawn().unwrap();
     places.push(Place { title: "roamfolder".into(), words: "giraffe-list".into() });
     let _ = Command::new("cmd").args(["/c", "start", "calculator:"]).status();
-    places.push(Place { title: "Calculator".into(), words: "Memory".into() });
+    places.push(Place { title: "Calculator".into(), words: "Display is".into() });
     for place in &places {
         tools.go_to(&place.title);
     }
@@ -109,7 +110,7 @@ fn one_call_goes_through_them_all() {
     println!("{} places in {:?}, {} characters", found.len(), r.took, r.text.len());
     // Only what was looked for, when that is all that is wanted.
     let r = tools.act(json!([{"do": "focus", "text": "Report"}, {"do": "read", "text": "zebra06x"}]));
-    assert!(!r.failed && r.text.contains("zebra06x") && !r.text.contains("local test page"), "{}", r.text);
+    assert!(!r.failed && r.text.contains("zebra06x") && !r.text.contains("Keep"), "{}", r.text);
 }
 
 #[test]

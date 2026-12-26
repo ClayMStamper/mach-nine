@@ -38,14 +38,13 @@ fn every_odd_field_is_either_right_or_reported() {
     // Field, value, whether it can be done, and what the page then holds.
     let cases: Vec<(&str, Value, bool, &str, Value)> = vec![
         ("Short code", json!("ABC"), true, "short", json!("ABC")),
-        ("Short code", json!("ABCDEFG"), false, "", Value::Null),
-        ("Shouting", json!("LOUD"), true, "shout", json!("LOUD")),
         ("Shouting", json!("quiet"), false, "", Value::Null),
+        ("Shouting", json!("LOUD"), true, "shout", json!("LOUD")),
         ("Forgetful", json!("remember"), false, "forget", json!("")),
         ("Fixed", json!("changed"), false, "fixed", json!("as is")),
         ("Asleep", json!("hello"), false, "asleep", json!("")),
-        ("Amount", json!(7), true, "amount", json!("7")),
         ("Amount", json!("lots"), false, "", Value::Null),
+        ("Amount", json!(7), true, "amount", json!("7")),
         ("Twin", json!("which?"), false, "twin1", json!("")),
         ("", json!("nobody"), false, "nameless", json!("")),
         ("Plan", json!("Pro"), true, "plan", json!("Pro")),

@@ -78,6 +78,12 @@ pub fn windows() -> Vec<Window> {
     list
 }
 
+fn close(window: isize) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let _ = unsafe { PostMessageW(Some(HWND(window as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+}
+
 /// Apps a test opens for itself. When it is over, windows of these kinds that
 /// were not there when it began are closed, and no others.
 pub struct Desk {
@@ -92,6 +98,15 @@ impl Desk {
         Desk { kinds: kinds.to_vec(), before: windows().iter().map(|w| w.handle).collect() }
     }
 
+    /// Closes what an earlier run left behind when it was cut off. Only for titles
+    /// that nothing but these tests would ever make.
+    pub fn sweep(title: &str) {
+        for window in windows().iter().filter(|w| w.title.starts_with(title)) {
+            close(window.handle);
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
+
     pub fn new_windows(&self) -> Vec<Window> {
         let ours = |w: &Window| {
             let kind = |k: &&str| k.strip_prefix("title:").map_or(w.class == *k, |t| w.title == t);
@@ -103,11 +118,8 @@ impl Desk {
 
 impl Drop for Desk {
     fn drop(&mut self) {
-        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
         for window in self.new_windows() {
-            let window = Some(HWND(window.handle as *mut _));
-            let _ = unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            close(window.handle);
         }
         thread::sleep(Duration::from_millis(200));
     }

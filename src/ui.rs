@@ -141,6 +141,7 @@ fn mark_of(kind: &str, name: &str) -> u64 {
 }
 
 /// One of several pages that share a window.
+#[derive(Clone)]
 pub struct Tab {
     pub window: HWND,
     pub name: String,
@@ -247,6 +248,8 @@ struct Reading {
     lines: Vec<Line>,
     /// Web address of the page, when there is one.
     address: String,
+    /// Where that page is in its window.
+    page: Option<RECT>,
 }
 
 /// What the model has already been told, so it need not be told again.
@@ -288,6 +291,10 @@ pub struct Ui {
     /// How many pieces of text were in sight, besides the title.
     texts: usize,
     pub address: String,
+    /// Tabs found when last looked for, in any window.
+    pub tabs_seen: Vec<Tab>,
+    /// Tell only of the page, and nothing of the browser around it.
+    pub page_only: bool,
 }
 
 impl Ui {
@@ -359,6 +366,8 @@ impl Ui {
                 held: HashSet::new(),
                 texts: 0,
                 address: String::new(),
+                tabs_seen: Vec::new(),
+                page_only: false,
             })
         }
     }
@@ -441,6 +450,7 @@ impl Ui {
         let (window, found) = self.gather();
         let mut lines: Vec<Line> = Vec::new();
         let mut address = String::new();
+        let mut page = None;
         let mut in_form = false;
         let mut recent: Vec<(RECT, String)> = Vec::new();
         let mut text = String::new();
@@ -461,6 +471,7 @@ impl Ui {
             if control.kind == "document" {
                 if address.is_empty() && control.value.contains("://") {
                     address = control.value.clone();
+                    page = Some(control.rect);
                 }
                 continue;
             }
@@ -518,6 +529,7 @@ impl Ui {
             window: window.0 as isize,
             lines,
             address,
+            page,
         }
     }
 
@@ -578,6 +590,19 @@ impl Ui {
                 Line::Control(_) => None,
             })
             .collect();
+        if self.page_only
+            && let Some(page) = reading.page
+        {
+            // What the browser has around the page is the same for every page.
+            reading.lines.retain(|line| match line {
+                Line::Control(id) => {
+                    let (x, y) = self.controls[id].center();
+                    let across = page.left <= x && x < page.right;
+                    !self.controls[id].visible || across && page.top <= y && y < page.bottom
+                }
+                Line::Text(_) => true,
+            });
+        }
         let (whole, mut listed) = self.whole(&reading);
         let mut said = whole.clone();
         if let Some(told) = self
@@ -605,7 +630,7 @@ impl Ui {
                 said += &format!("+ (out of sight) {:?}\n", clip(&text.name, 300));
             }
         }
-        if said == whole {
+        if said == whole && !self.page_only {
             let others: Vec<String> = desktop::windows()
                 .into_iter()
                 .filter(|(w, _)| w.0 as isize != reading.window)
@@ -1079,6 +1104,23 @@ impl Ui {
             if above.iter().any(|e| same(e, &control.handle)) {
                 return true;
             }
+            // A browser draws its own boxes (an alert, a request) over the page,
+            // but asked what is there it says: the page.
+            let page = |e: &IUIAutomationElement| {
+                let kind = e.CurrentControlType();
+                kind.is_ok_and(|t| t == UIA_DocumentControlTypeId)
+            };
+            let own = up(&control.handle, 12);
+            let frame = |e: &IUIAutomationElement| {
+                let kind = e.CurrentControlType();
+                kind.is_ok_and(|t| t == UIA_WindowControlTypeId)
+            };
+            let same_window = own.iter().rev().find(|e| frame(e)).is_some_and(|window| {
+                up(&hit, 40).iter().any(|e| same(e, window))
+            });
+            if above.iter().any(page) && !own.iter().any(page) && same_window {
+                return true;
+            }
             // Neighbours share a small wrapper. Sharing the page means nothing:
             // so does whatever is covering it.
             let snug = |e: &IUIAutomationElement| {
@@ -1120,9 +1162,17 @@ impl Ui {
                 }
                 false
             };
-            let tabs = found.into_iter().map(|(_, c)| c);
-            let tabs = tabs.filter(|c| !c.name.trim().is_empty() && !in_page(c));
-            Result::Ok(tabs.collect::<Vec<_>>())
+            // Tabs that are level with one another are in the same strip.
+            let mut strips: HashMap<(i32, i32), bool> = HashMap::new();
+            let mut tabs = Vec::new();
+            for (_, control) in found {
+                let level = (control.rect.top, control.rect.bottom);
+                let page = *strips.entry(level).or_insert_with(|| in_page(&control));
+                if !page && !control.name.trim().is_empty() {
+                    tabs.push(control);
+                }
+            }
+            Result::Ok(tabs)
         };
         let tabs = find().unwrap_or_default().into_iter();
         tabs.map(|control| Tab {
@@ -1131,6 +1181,48 @@ impl Ui {
             control,
         })
         .collect()
+    }
+
+    /// The tabs of several windows, asked all at once: most answer at once, and
+    /// one that does not must not hold up the rest.
+    pub fn tabs_of(&self, windows: &[HWND]) -> Vec<Tab> {
+        struct Across<T>(T);
+        // The automation client may be used from any thread, and the rest of
+        // what is shared here is only read.
+        unsafe impl<T> Send for Across<T> {}
+        unsafe impl<T> Sync for Across<T> {}
+        let (ui, all) = (&Across(self), &Across(windows));
+        let next = &std::sync::atomic::AtomicUsize::new(0);
+        let found = &std::sync::Mutex::new(Across(Vec::new()));
+        std::thread::scope(|scope| {
+            for _ in 0..windows.len().min(8) {
+                scope.spawn(move || {
+                    let (ui, all, found) = (&ui, &all, &found);
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(window) = all.0.get(i) else { return };
+                        let start = Instant::now();
+                        let tabs = ui.0.tabs(*window);
+                        if start.elapsed() > Duration::from_millis(250) {
+                            crate::trace::event("slow window", serde_json::json!({
+                                "program": desktop::program(*window), "ms": start.elapsed().as_millis() as u64}));
+                        }
+                        let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
+                        found.0.push((i, tabs));
+                    }
+                });
+            }
+        });
+        let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
+        found.0.sort_by_key(|(i, _)| *i);
+        found.0.drain(..).flat_map(|(_, tabs)| tabs).collect()
+    }
+
+    /// What a tab is called now, if it is still there. It may be another page by
+    /// now, and some browsers put news of the page into the name.
+    pub fn name_now(&self, tab: &Tab) -> Option<String> {
+        let now = unsafe { tab.control.handle.BuildUpdatedCache(&self.cache) };
+        now.ok().and_then(|e| read(&e)).map(|now| now.name)
     }
 
     pub fn is_chosen(&self, tab: &Tab) -> bool {
@@ -1684,7 +1776,7 @@ mod tests {
             let mut ids: Vec<u32> = now.keys().copied().collect();
             ids.sort();
             let lines = ids.into_iter().map(Line::Control).collect();
-            let reading = Reading { window: 1, address: String::new(), lines };
+            let reading = Reading { window: 1, address: String::new(), page: None, lines };
             // Do as a reader would, and end up with the same screen.
             let mut known = before;
             for line in changes(&told, &reading, &now).lines() {
@@ -1768,6 +1860,7 @@ mod tests {
         let reading = Reading {
             window: 1,
             address: String::new(),
+            page: None,
             lines: vec![
                 Line::Control(1),
                 Line::Control(2),

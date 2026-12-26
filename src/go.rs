@@ -3,7 +3,6 @@
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -70,8 +69,20 @@ pub fn to(ui: &mut Ui, query: &str) -> Result<(), String> {
     }
     let windows = desktop::windows();
     let window = best(windows.iter().map(|(_, t)| t.as_str()), query);
-    // Tabs take longer to find, so not when a window is called just that.
+    // Tabs take longer to find, so not when a window is called just that, nor
+    // when a tab is where it was the last time.
     let sure = window.is_some_and(|(fit, _)| fit <= 1);
+    if !sure {
+        let known = std::mem::take(&mut ui.tabs_seen);
+        let open = |t: &&Tab| windows.iter().any(|(w, _)| *w == t.window);
+        let known: Vec<Tab> = known.iter().filter(open).cloned().collect();
+        let tab = best(known.iter().map(|t| t.name.as_str()), query);
+        let tab = tab.filter(|(fit, _)| *fit <= 1).map(|(_, at)| known[at].clone());
+        ui.tabs_seen = known;
+        if let Some(tab) = tab.filter(|t| ui.name_now(t).and_then(|n| fit(&n, query)).is_some_and(|f| f <= 1)) {
+            return to_tab(ui, &tab);
+        }
+    }
     let tabs = if sure { Vec::new() } else { all_tabs(ui, &windows) };
     let tab = best(tabs.iter().map(|t| t.name.as_str()), query);
     match (window, tab) {
@@ -97,15 +108,18 @@ fn up(window: HWND, title: &str) -> Result<(), String> {
 fn to_tab(ui: &mut Ui, tab: &Tab) -> Result<(), String> {
     up(tab.window, &desktop::title(tab.window))?;
     let start = Instant::now();
+    let before = desktop::title(tab.window);
     let mut asked = 0;
     // A tab strip that has just come up may not listen the first time.
     while start.elapsed() < Duration::from_millis(1500) {
         if ui.is_chosen(tab) {
-            // The title follows a moment later, and says which page is up.
-            let title = || desktop::title(tab.window);
-            while fit(&title(), &tab.name).is_none() && start.elapsed() < Duration::from_millis(900)
+            // The title follows a moment later, and says that the page is up. Not
+            // which: a tab may be called more than its page is.
+            while asked > 0
+                && desktop::title(tab.window) == before
+                && start.elapsed() < Duration::from_millis(500)
             {
-                sleep(Duration::from_millis(15));
+                sleep(Duration::from_millis(10));
             }
             return Ok(());
         }
@@ -118,18 +132,17 @@ fn to_tab(ui: &mut Ui, tab: &Tab) -> Result<(), String> {
     Err(format!("the tab {:?} would not come up", tab.name))
 }
 
-pub fn all_tabs(ui: &Ui, windows: &[(HWND, String)]) -> Vec<Tab> {
-    let mut all = Vec::new();
-    for (window, title) in windows {
-        let span = trace::begin("tabs of", json!(trace::may_record(window.0 as isize).then_some(title)));
-        let tabs = ui.tabs(*window);
-        span.end(json!(tabs.len()));
-        // One tab is the window itself.
-        if tabs.len() > 1 {
-            all.extend(tabs);
-        }
-    }
-    all
+fn all_tabs(ui: &mut Ui, windows: &[(HWND, String)]) -> Vec<Tab> {
+    let all: Vec<HWND> = windows.iter().map(|(w, _)| *w).collect();
+    let mut tabs = trace::time("find tabs", || ui.tabs_of(&all));
+    // One tab is the window itself.
+    let lone: Vec<HWND> = all
+        .into_iter()
+        .filter(|w| tabs.iter().filter(|t| t.window == *w).count() == 1)
+        .collect();
+    tabs.retain(|t| !lone.contains(&t.window));
+    ui.tabs_seen = tabs.clone();
+    tabs
 }
 
 fn there_are(windows: &[(HWND, String)], tabs: &[Tab]) -> String {

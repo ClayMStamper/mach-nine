@@ -2,6 +2,7 @@
 //! points something out, and the question it asks before a risky step.
 
 use std::sync::Once;
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -307,9 +308,43 @@ pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> 
     };
     let start = std::time::Instant::now();
     let mut pressed = NO;
-    unsafe {
-        let _ = TaskDialogIndirect(&config, Some(&mut pressed), None, None);
+    // Who answered, for the record: a person, or some other program.
+    static LAST: AtomicU8 = AtomicU8::new(0);
+    unsafe extern "system" fn by_mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe {
+            if code >= 0 && w.0 as u32 == WM_LBUTTONDOWN {
+                let mouse = &*(l.0 as *const MSLLHOOKSTRUCT);
+                LAST.store(1 + (mouse.flags & LLMHF_INJECTED != 0) as u8, Relaxed);
+            }
+            CallNextHookEx(None, code, w, l)
+        }
     }
+    unsafe extern "system" fn by_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe {
+            if code >= 0 && w.0 as u32 == WM_KEYDOWN {
+                let key = &*(l.0 as *const KBDLLHOOKSTRUCT);
+                LAST.store(3 + (key.flags.0 & LLKHF_INJECTED.0 != 0) as u8, Relaxed);
+            }
+            CallNextHookEx(None, code, w, l)
+        }
+    }
+    LAST.store(0, Relaxed);
+    let hooks = unsafe {
+        [
+            SetWindowsHookExW(WH_MOUSE_LL, Some(by_mouse), None, 0),
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(by_key), None, 0),
+        ]
+    };
+    let shown = unsafe { TaskDialogIndirect(&config, Some(&mut pressed), None, None) };
+    for hook in hooks.into_iter().flatten() {
+        let _ = unsafe { UnhookWindowsHookEx(hook) };
+    }
+    let last = ["nothing", "a hand on the mouse", "a program's click", "a hand on the keyboard", "a program's key"];
+    crate::trace::event(
+        "asked",
+        serde_json::json!({"button": pressed, "ms": start.elapsed().as_millis() as u64,
+            "shown": shown.is_ok(), "last input": last[LAST.load(Relaxed) as usize]}),
+    );
     match pressed {
         ONCE => Answer::Once,
         ALWAYS => Answer::Always,
