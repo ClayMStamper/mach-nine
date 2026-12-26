@@ -887,7 +887,7 @@ fn a_list_is_read_past_its_edge() {
             r.text
         );
     }
-    let r = tools.act(json!([{"do": "fill", "fields": {"Gender": "Decline To Self Identify"}}]));
+    let r = tools.act(json!([{"do": "fill", "fields": {"Gender": "Decline to self-identify"}}]));
     assert!(!r.failed, "{}", r.text);
 }
 
@@ -953,4 +953,94 @@ fn what_is_shown_by_hand_is_written_down_by_name() {
         assert!(shown.contains(line), "{line} is not in:\n{shown}");
     }
     assert!(!shown.contains("ctrl+alt+9"), "{shown}");
+}
+
+/// Two rounds at once, as a list has them: one may act, the other only read.
+#[test]
+#[ignore = "drives the desktop"]
+fn two_rounds_share_one_pair_of_hands() {
+    let site = Site::start();
+    let browser = Browser::open(&site.url("/elsewhere"));
+    std::thread::sleep(Duration::from_secs(2));
+    let begin = |path: &str, slot: usize| {
+        let tools = Tools::start("");
+        std::fs::write(tools.home.join("browser.txt"), browser.settings()).unwrap();
+        std::fs::write(tools.home.join("hold"), "").unwrap();
+        std::fs::write(
+            tools.home.join("open.part"),
+            format!("{}\n{slot}", site.url(path)),
+        )
+        .unwrap();
+        std::fs::rename(tools.home.join("open.part"), tools.home.join("open")).unwrap();
+        tools
+    };
+    let until = |tools: &Tools, name: &str| {
+        let start = Instant::now();
+        while !tools.home.join(name).exists() {
+            assert!(start.elapsed() < Duration::from_secs(8), "no {name}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::read_to_string(tools.home.join(name)).unwrap()
+    };
+    let mut one = begin("/apply/7", 0);
+    until(&one, "placed");
+    // The second is still loading when it is covered, and must be read all the same.
+    let mut two = begin("/apply/8?load=1500", 1);
+    until(&two, "placed");
+    assert!(until(&one, "opened").contains("Full name"));
+
+    // The first may not act until it is let in.
+    let door = one.home.join("hold");
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        std::fs::remove_file(door).unwrap();
+    });
+    let r = one.act(json!([{"do": "fill", "fields": {"Full name": "Round One"}}]));
+    assert!(
+        !r.failed && r.took > Duration::from_millis(700),
+        "{:?} {}",
+        r.took,
+        r.text
+    );
+    let view = until(&two, "opened");
+    assert!(
+        view.contains("Tools Programmer") && view.contains("Full name"),
+        "{view}"
+    );
+    assert!(
+        !view.contains("Round One"),
+        "it read the other window: {view}"
+    );
+
+    // Then the second, in its own window although the other is in front.
+    std::fs::remove_file(two.home.join("hold")).unwrap();
+    let r = two.act(json!([{"do": "fill", "fields": {"Full name": "Round Two"}}]));
+    assert!(
+        !r.failed
+            && r.text.contains("window: Apply: Tools Programmer")
+            && r.text.contains("Round Two"),
+        "{}",
+        r.text
+    );
+
+    // Same program, wrong window: the first must not type into the second's.
+    for step in [
+        json!({"do": "key", "text": "x"}),
+        json!({"do": "fill", "fields": {"Email": "x"}}),
+    ] {
+        let r = one.act(json!([step]));
+        assert!(
+            r.failed && r.text.contains("came to the front of this round's window"),
+            "{}",
+            r.text
+        );
+    }
+    assert!(two.see().text.contains("\"Full name\" =\"Round Two\""));
+    // Its own window can be gone back to on purpose.
+    let r = one.act(json!([{"do": "focus", "text": WINDOW}, {"do": "fill", "fields": {"Email": "one@example.test"}}]));
+    assert!(
+        !r.failed && r.text.contains("one@example.test"),
+        "{}",
+        r.text
+    );
 }

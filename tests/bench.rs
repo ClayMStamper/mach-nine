@@ -226,6 +226,18 @@ fn a_loop_does_each_job_once() {
 #[test]
 #[ignore = "drives the desktop and uses your Claude plan"]
 fn a_list_of_addresses() {
+    list_run(None);
+}
+
+/// Stopped by hotkey while one round acts and another waits its turn. Going on
+/// later must finish the list with nothing sent twice and nothing lost.
+#[test]
+#[ignore = "drives the desktop and uses your Claude plan"]
+fn stopping_a_list_loses_nothing() {
+    list_run(Some(19.0));
+}
+
+fn list_run(stop_at: Option<f32>) {
     let label = std::env::var("MACH9_LABEL").unwrap_or("dev".into());
     let count: usize = std::env::var("MACH9_RUNS")
         .ok()
@@ -253,28 +265,56 @@ fn a_list_of_addresses() {
         .collect();
     std::fs::write(&list, items.join("\n")).unwrap();
     let browser = Browser::open(&site.url("/elsewhere"));
-    std::fs::write(home.join("browser.txt"), browser.settings()).unwrap();
+    // MACH9_OWN=1 uses whatever browser this machine opens pages with.
+    if std::env::var_os("MACH9_OWN").is_none() {
+        std::fs::write(home.join("browser.txt"), browser.settings()).unwrap();
+    }
     std::thread::sleep(std::time::Duration::from_secs(2));
     let start = Instant::now();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mach9"))
-        .args([
-            "--each",
-            list.to_str().unwrap(),
-            "Complete and submit the job application at {}",
-        ])
-        .env("MACH9_HOME", &home)
-        .env("MACH9_ASK_SECONDS", "5")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    for line in BufReader::new(child.stdout.take().unwrap())
-        .lines()
-        .map_while(Result::ok)
-    {
-        println!("{:6.1}  {line}", start.elapsed().as_secs_f32());
+    let run = || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mach9"))
+            .args(["--each", list.to_str().unwrap()])
+            .arg("Complete and submit the job application at {}")
+            .env("MACH9_HOME", &home)
+            .env("MACH9_ASK_SECONDS", "5")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        for line in BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+        {
+            println!("{:6.1}  {line}", start.elapsed().as_secs_f32());
+        }
+        let _ = child.wait();
+    };
+    if let Some(at) = stop_at {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs_f32(at));
+            Tools::start("").act(json!([{"do": "key", "text": "ctrl+alt+9"}]));
+        });
+        run();
+        let so_far = site.received().len();
+        println!("--- stopped after {so_far}, going on");
+        assert!(so_far < count, "it was not stopped");
+        run();
+        let ledger = std::fs::read_to_string(home.join("jobs.ledger.tsv")).unwrap();
+        println!("{ledger}");
+        let received = site.received();
+        let ids: std::collections::HashSet<&String> = received.iter().map(|(id, _)| id).collect();
+        assert_eq!(ids.len(), received.len(), "something was sent twice");
+        for item in &items {
+            let id = item.rsplit('/').next().unwrap().to_string();
+            let unsure = ledger
+                .lines()
+                .any(|l| l.contains("\tuncertain\t") && l.contains(item.as_str()));
+            assert!(ids.contains(&id) || unsure, "{item} was lost");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        return;
     }
-    let _ = child.wait();
+    run();
     let total = start.elapsed().as_secs_f32();
     let received = site.received();
     let right = |sent: &serde_json::Value| {

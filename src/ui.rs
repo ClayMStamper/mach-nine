@@ -541,6 +541,7 @@ impl Ui {
 
     /// Describes the screen: in full the first time, then only what changed.
     pub fn view(&mut self, full: bool, find: Option<&str>) -> String {
+        let before = std::mem::take(&mut self.held);
         let mut reading = self.read_window(find.is_some());
         // What replaced a long form may have come up above where it was scrolled to.
         if self.sparse() && find.is_none() {
@@ -582,6 +583,19 @@ impl Ui {
             if changes.len() < whole.len() * 2 / 3 {
                 said = changes;
                 listed = controls.keys().copied().collect();
+            }
+        }
+        // Much went and nothing came: what came may be out of sight.
+        if said != whole && said.contains("gone: ") && !said.contains("\n+ ") {
+            let all = self.gather().1;
+            let new = all.iter().map(|(_, c)| c).filter(|c| {
+                !c.visible
+                    && c.kind == "text"
+                    && c.name.trim().len() > 12
+                    && !before.contains(&mark(c))
+            });
+            for text in new.take(5) {
+                said += &format!("+ (out of sight) {:?}\n", clip(&text.name, 300));
             }
         }
         if said == whole {
@@ -1149,10 +1163,48 @@ impl Ui {
         }
     }
 
+    /// What lists in a web page hold. A browser has lists of its own, such as
+    /// tabs and bookmarks, which are nobody's answer to anything.
+    fn page_items(&self) -> Option<Vec<(Vec<i32>, Control)>> {
+        let window = self.window();
+        let mut all: Vec<(Vec<i32>, Control)> = Vec::new();
+        unsafe {
+            let root = self.uia.ElementFromHandle(window).ok()?;
+            let kind = number(UIA_DocumentControlTypeId.0);
+            let documents = self
+                .uia
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &kind)
+                .ok()?;
+            let mut pages = self.fetch(&root, &documents).ok()?;
+            pages.retain(|(_, d)| host(&d.value).is_some());
+            if pages.is_empty() {
+                return None;
+            }
+            // A frame is a page within a page, so the same item can come twice.
+            let mut seen = HashSet::new();
+            for (_, page) in pages {
+                let items = self.fetch(&page.handle, &self.items).unwrap_or_default();
+                all.extend(
+                    items
+                        .into_iter()
+                        .filter(|(key, _)| seen.insert(key.clone())),
+                );
+            }
+            for popup in desktop::popups(window) {
+                if let Ok(root) = self.uia.ElementFromHandle(popup) {
+                    all.extend(self.fetch(&root, &self.items).unwrap_or_default());
+                }
+            }
+        }
+        Some(all)
+    }
+
     /// Options currently offered by any open list, those scrolled out of its
     /// sight included: half a list is worse than none.
     pub fn options(&self) -> Vec<Control> {
-        let (_, all) = self.gather_now(&self.items);
+        let all = self
+            .page_items()
+            .unwrap_or_else(|| self.gather_now(&self.items).1);
         all.into_iter()
             .map(|(_, c)| c)
             .filter(|c| c.kind == "item" && !c.name.is_empty() && (c.visible || c.on.is_some()))

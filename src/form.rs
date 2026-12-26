@@ -429,7 +429,7 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
         pick(&seen, text).is_some()
     });
     if !found {
-        // Nothing matched the search, so say what there is without one.
+        // Nothing matched the search, so see what there is without one.
         if ui::value_now(control).is_some_and(|v| !v.is_empty()) {
             type_over(ui, id, "")?;
             until(700, || {
@@ -437,15 +437,18 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
                 !seen.is_empty()
             });
         }
-        if (1..=12).contains(&seen.len()) {
-            let names = seen.iter().map(|o| ui::clip(&o.name, 40)).collect();
-            ui.lists.insert(control.name.clone(), names);
+        // The search may be stricter than we are, about a hyphen say.
+        if pick(&seen, text).is_none() {
+            if (1..=12).contains(&seen.len()) {
+                let names = seen.iter().map(|o| ui::clip(&o.name, 40)).collect();
+                ui.lists.insert(control.name.clone(), names);
+            }
+            let _ = desktop::press("escape");
+            return Err(format!(
+                "{label} has no single option {text:?} ({})",
+                offered(&seen, text)
+            ));
         }
-        let _ = desktop::press("escape");
-        return Err(format!(
-            "{label} has no single option {text:?} ({})",
-            offered(&seen, text)
-        ));
     }
     // Lists refresh as they load, and a redrawn option is a different one.
     let mut last = String::new();

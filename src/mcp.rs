@@ -616,7 +616,9 @@ impl Server {
             ));
         }
         let start = Instant::now();
-        while !self.ui.shows(text) {
+        // New since the press is what counts, whether or not it is in sight.
+        let sent = self.before_press.is_some();
+        while !self.ui.shows(text) && !(sent && self.ui.all_words().contains(&wanted)) {
             if start.elapsed() > ms(2000) || self.stopped() {
                 return Err(format!(
                     "{text:?} is not on screen, so it does not prove this is done"
