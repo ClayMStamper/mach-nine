@@ -6,13 +6,174 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 pub const ROLE: &str = "Gameplay Engineer";
+
+/// Mach Nine, as every test starts it: it goes when the test does, and records
+/// nothing of the windows that were there before.
+pub fn mach9() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mach9"));
+    let not_ours: Vec<String> = BEFORE.iter().map(|w| w.to_string()).collect();
+    command
+        .env("MACH9_PARENT", std::process::id().to_string())
+        .env("MACH9_NOT_OURS", not_ours.join(","));
+    command
+}
+
+/// Windows that were there before any test began. They are the user's.
+pub static BEFORE: std::sync::LazyLock<Vec<isize>> =
+    std::sync::LazyLock::new(|| {
+        take_turns();
+        windows().into_iter().map(|w| w.handle).collect()
+    });
+
+/// There is one mouse, so one test program at a time. Windows gives the turn
+/// back when the program ends, however it ends.
+fn take_turns() {
+    use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    // Held by a thread that never ends: a mutex belongs to its thread.
+    let (sender, taken) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let name = windows::core::w!("Local\\MachNineTests");
+        let got = unsafe { WaitForSingleObject(CreateMutexW(None, false, name).unwrap(), 180_000) };
+        let _ = sender.send(got == WAIT_OBJECT_0 || got == WAIT_ABANDONED);
+        loop {
+            thread::park();
+        }
+    });
+    assert!(taken.recv().unwrap(), "another test program has the mouse");
+}
+
+pub struct Window {
+    pub handle: isize,
+    pub title: String,
+    pub class: String,
+}
+
+pub fn windows() -> Vec<Window> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe extern "system" fn each(window: HWND, list: LPARAM) -> windows::core::BOOL {
+        let list = unsafe { &mut *(list.0 as *mut Vec<Window>) };
+        let mut text = [0u16; 256];
+        if unsafe { IsWindowVisible(window) }.as_bool() {
+            let length = unsafe { GetWindowTextW(window, &mut text) } as usize;
+            let title = String::from_utf16_lossy(&text[..length]);
+            let length = unsafe { GetClassNameW(window, &mut text) } as usize;
+            let class = String::from_utf16_lossy(&text[..length]);
+            if !title.is_empty() {
+                list.push(Window { handle: window.0 as isize, title, class });
+            }
+        }
+        true.into()
+    }
+    let mut list: Vec<Window> = Vec::new();
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut list as isize)) };
+    list
+}
+
+/// Apps a test opens for itself. When it is over, windows of these kinds that
+/// were not there when it began are closed, and no others.
+pub struct Desk {
+    kinds: Vec<&'static str>,
+    before: Vec<isize>,
+}
+
+impl Desk {
+    /// `kinds` are window classes, or `title:` and a whole title.
+    pub fn clear(kinds: &[&'static str]) -> Self {
+        LazyLock::force(&BEFORE);
+        Desk { kinds: kinds.to_vec(), before: windows().iter().map(|w| w.handle).collect() }
+    }
+
+    pub fn new_windows(&self) -> Vec<Window> {
+        let ours = |w: &Window| {
+            let kind = |k: &&str| k.strip_prefix("title:").map_or(w.class == *k, |t| w.title == t);
+            !self.before.contains(&w.handle) && self.kinds.iter().any(kind)
+        };
+        windows().into_iter().filter(ours).collect()
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        for window in self.new_windows() {
+            let window = Some(HWND(window.handle as *mut _));
+            let _ = unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// What a test leaves behind for whoever has to find out why it failed:
+/// `target/forensics/<test>`, with every process's log and pictures of the
+/// windows it worked in. It stays on this PC and git never sees it.
+pub struct Case {
+    pub folder: PathBuf,
+    name: String,
+    start: Instant,
+}
+
+impl Case {
+    pub fn open() -> Self {
+        LazyLock::force(&BEFORE);
+        let name = test_name();
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/forensics");
+        let folder = target.join(&name);
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        Case { folder, name, start: Instant::now() }
+    }
+
+    /// The story so far, as `mach9 trace` tells it.
+    pub fn story(&self) -> String {
+        let told = Command::new(env!("CARGO_BIN_EXE_mach9")).arg("trace").arg(&self.folder).output();
+        String::from_utf8_lossy(&told.unwrap().stdout).into_owned()
+    }
+}
+
+impl Drop for Case {
+    fn drop(&mut self) {
+        let bad = thread::panicking();
+        let story = self.story();
+        let _ = std::fs::write(self.folder.join("story.txt"), &story);
+        if bad {
+            let lines: Vec<&str> = story.lines().collect();
+            eprintln!("--- the last of {}", self.folder.display());
+            lines[lines.len().saturating_sub(70)..].iter().for_each(|l| eprintln!("{l}"));
+        }
+        let results = self.folder.with_file_name("results.tsv");
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(results) {
+            let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+            let took = self.start.elapsed().as_secs_f32();
+            let last = story.lines().last().unwrap_or("");
+            let _ = writeln!(file, "{now}\t{}\t{}\t{took:.1}\t{last}", self.name, if bad { "FAILED" } else { "ok" });
+        }
+    }
+}
+
+/// The test that is running. On the main thread, which has no such name, it is
+/// read from the calls that led here.
+fn test_name() -> String {
+    match thread::current().name() {
+        Some(name) if name != "main" => name.replace("::", "-"),
+        _ => {
+            let trace = std::backtrace::Backtrace::force_capture().to_string();
+            let ours = trace.lines().filter_map(|l| l.split_once(": ")).map(|(_, f)| f.trim());
+            let ours = ours.filter(|f| f.starts_with("ground::") || f.starts_with("front::") || f.starts_with("bench::") || f.starts_with("roam::") || f.starts_with("faults::"));
+            let own = ours.filter(|f| !f.contains("::common::")).last().unwrap_or("unknown");
+            own.trim_end_matches("::{{closure}}").replace("::", "-")
+        }
+    }
+}
 
 /// Serves the pages and remembers every submission, in order.
 pub struct Site {
@@ -90,6 +251,17 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<(String, Value)>>) {
             .replace("__QUERY__", &query)
     } else if path.starts_with("/modern/") {
         include_str!("../ground/modern.html").to_string()
+    } else if let Some(about) = path.strip_prefix("/desk/") {
+        // A page that is only there to be found: `/desk/<title>/<words>`.
+        let (title, words) = about.split_once('/').unwrap_or((about, ""));
+        let (title, words) = (plain(title), plain(words));
+        format!("<!doctype html><meta charset=utf-8><title>{title}</title><h1>{title}</h1><p>{words}</p><p>This is a local test page with nothing else on it.</p><label>Note <input name=note></label> <button>Keep</button>")
+    } else if let Some(names) = path.strip_prefix("/collect/") {
+        let names: Vec<String> = names.split('/').map(plain).collect();
+        let fields: String = names.iter().map(|n| format!("<p><label>{n} code <input required name=\"{n}\"></label></p>")).collect();
+        format!("<!doctype html><meta charset=utf-8><title>Collected codes</title><h1>Collected codes</h1><form id=f>{fields}<button>Save codes</button></form><p id=said></p><script>f.onsubmit = async e => {{ e.preventDefault(); await fetch('/submit/codes', {{method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(f)))}}); said.textContent = 'Codes saved. Thank you.' }}</script>")
+    } else if path.starts_with("/odd") {
+        include_str!("../ground/odd.html").to_string()
     } else if path.starts_with("/canvas") {
         include_str!("../ground/canvas.html").to_string()
     } else if path.starts_with("/chat") {
@@ -104,6 +276,43 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<(String, Value)>>) {
     );
 }
 
+/// Everything started into it ends with this process, even if that is killed.
+fn into_our_job(child: &Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::*;
+    static JOB: LazyLock<isize> = LazyLock::new(|| unsafe {
+        let job = CreateJobObjectW(None, None).unwrap();
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = size_of_val(&limits) as u32;
+        let kind = JobObjectExtendedLimitInformation;
+        SetInformationJobObject(job, kind, (&raw const limits).cast(), size).unwrap();
+        job.0 as isize
+    });
+    let _ = unsafe { AssignProcessToJobObject(HANDLE(*JOB as *mut _), HANDLE(child.as_raw_handle())) };
+}
+
+/// A piece of an address as it was before it was put in one.
+fn plain(piece: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = piece.as_bytes();
+    while let [first, after @ ..] = rest {
+        let hex = after.get(..2).and_then(|h| std::str::from_utf8(h).ok());
+        match hex.and_then(|h| u8::from_str_radix(h, 16).ok()).filter(|_| *first == b'%') {
+            Some(byte) => (bytes.push(byte), rest = &after[2..]).1,
+            None => (bytes.push(*first), rest = after).1,
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+pub fn for_address(text: &str) -> String {
+    let safe = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+    let one = |b: u8| if safe(b) { (b as char).to_string() } else { format!("%{b:02X}") };
+    text.bytes().map(one).collect()
+}
+
 pub struct Browser {
     child: Child,
     profile: PathBuf,
@@ -112,13 +321,23 @@ pub struct Browser {
 impl Browser {
     /// Opens a page in its own window with an empty, temporary profile.
     pub fn open(url: &str) -> Self {
+        Self::start(&[&format!("--app={url}")])
+    }
+
+    /// An ordinary window with these pages as its tabs.
+    pub fn with_tabs(urls: &[String]) -> Self {
+        let mut args = vec!["--new-window"];
+        args.extend(urls.iter().map(String::as_str));
+        Self::start(&args)
+    }
+
+    fn start(args: &[&str]) -> Self {
         let stamp = std::time::SystemTime::UNIX_EPOCH
             .elapsed()
             .unwrap()
             .as_nanos();
         let profile = std::env::temp_dir().join(format!("mach9-ground-{stamp}"));
         let child = Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
-            .arg(format!("--app={url}"))
             .arg(format!("--user-data-dir={}", profile.display()))
             .args([
                 "--no-first-run",
@@ -126,10 +345,12 @@ impl Browser {
                 "--window-size=1100,900",
                 "--window-position=80,40",
             ])
+            .args(args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("Edge is installed");
+        into_our_job(&child);
         Browser { child, profile }
     }
 }
@@ -169,6 +390,7 @@ pub struct Tools {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     pub home: PathBuf,
+    pub case: Case,
 }
 
 pub struct Reply {
@@ -189,12 +411,14 @@ impl Tools {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("allowed.txt"), allowed).unwrap();
         std::fs::write(home.join("turn"), "1").unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_mach9"))
+        let case = Case::open();
+        let mut child = mach9()
             .arg("mcp")
             .env("MACH9_DIR", &home)
             .env("MACH9_HOME", &home)
             .env("MACH9_ASK_SECONDS", "2")
             .env("MACH9_LOOP", "1")
+            .env("MACH9_TRACE", &case.folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -206,6 +430,7 @@ impl Tools {
             input,
             output,
             home,
+            case,
         }
     }
 
@@ -229,6 +454,30 @@ impl Tools {
 
     pub fn act(&mut self, steps: Value) -> Reply {
         self.call("act", json!({"steps": steps}))
+    }
+
+    pub fn say_raw(&mut self, line: &[u8]) {
+        self.input.write_all(line).unwrap();
+        self.input.write_all(b"\n").unwrap();
+    }
+
+    pub fn hear_raw(&mut self) -> String {
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        line
+    }
+
+    /// Goes to a window that is still opening.
+    pub fn go_to(&mut self, title: &str) {
+        let start = Instant::now();
+        loop {
+            let there = self.act(json!([{"do": "focus", "text": title}]));
+            if !there.failed {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "{title:?} never came up: {}", there.text);
+            thread::sleep(Duration::from_millis(100));
+        }
     }
 
     pub fn see(&mut self) -> Reply {
@@ -257,4 +506,96 @@ pub fn resume(home: &Path) -> String {
     let file = home.join("ada-resume.pdf");
     std::fs::write(&file, "%PDF-1.4 practice").unwrap();
     file.display().to_string()
+}
+
+/// The whole front end with an understudy for Claude, who does what it is told.
+pub struct Stage {
+    pub home: PathBuf,
+    pub case: Case,
+    script: PathBuf,
+    pub env: Vec<(String, String)>,
+}
+
+pub struct Shown {
+    pub text: String,
+    pub code: i32,
+    pub took: Duration,
+}
+
+impl Stage {
+    pub fn new(script: Value) -> Self {
+        let stamp = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let home = std::env::temp_dir().join(format!("mach9-home-{stamp}"));
+        std::fs::create_dir_all(&home).unwrap();
+        let file = home.join("script.json");
+        std::fs::write(&file, script.to_string()).unwrap();
+        Stage { home, case: Case::open(), script: file, env: Vec::new() }
+    }
+
+    pub fn command(&self, args: &[&str]) -> Command {
+        let exe = Path::new(env!("CARGO_BIN_EXE_mach9"));
+        let mut command = mach9();
+        command
+            .args(args)
+            .env("MACH9_HOME", &self.home)
+            .env("MACH9_TRACE", &self.case.folder)
+            .env("MACH9_ASK_SECONDS", "2")
+            .env("MACH9_CLAUDE", exe.with_file_name("examples").join("understudy.exe"))
+            .env("UNDERSTUDY", &self.script)
+            .envs(self.env.iter().cloned())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// Runs it to its end, typing these lines, and does not wait for ever.
+    pub fn play(&self, args: &[&str], typed: &[(u64, &str)]) -> Shown {
+        let start = Instant::now();
+        let mut child = self.command(args).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let typed: Vec<(u64, String)> = typed.iter().map(|(ms, l)| (*ms, l.to_string())).collect();
+        thread::spawn(move || {
+            for (after, line) in typed {
+                thread::sleep(Duration::from_millis(after));
+                let _ = writeln!(input, "{line}");
+            }
+        });
+        let id = child.id();
+        let done = Arc::new(Mutex::new(false));
+        let over = done.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(40));
+            if !*over.lock().unwrap() {
+                let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &id.to_string()]).output();
+            }
+        });
+        let output = child.wait_with_output().unwrap();
+        *done.lock().unwrap() = true;
+        let text = [&output.stdout[..], &output.stderr[..]].concat();
+        Shown {
+            text: String::from_utf8_lossy(&text).into_owned(),
+            code: output.status.code().unwrap_or(-1),
+            took: start.elapsed(),
+        }
+    }
+
+    pub fn list(&self, lines: &str) -> String {
+        let file = self.home.join("list.txt");
+        std::fs::write(&file, lines).unwrap();
+        file.display().to_string()
+    }
+
+    /// Status and item of every line in the ledger beside the list.
+    pub fn ledger(&self) -> Vec<(String, String)> {
+        let text = std::fs::read_to_string(self.home.join("list.ledger.tsv")).unwrap_or_default();
+        let part = |l: &str, n: usize| l.split('\t').nth(n).unwrap_or("").to_string();
+        text.lines().map(|l| (part(l, 1), part(l, 2))).collect()
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
 }

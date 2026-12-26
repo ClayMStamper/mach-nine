@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::RecvTimeoutError;
 use std::thread::sleep;
@@ -18,7 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::overlay::{self, Answer};
 use crate::ui::{Control, Named, Ui, clip, squash};
-use crate::{busy, desktop, form, home, trace};
+use crate::desktop::TAKEN_OVER;
+use crate::{busy, desktop, form, go, home, trace};
 
 /// Words on a button that make pressing it hard to take back.
 const RISKY: &[&str] = &[
@@ -43,12 +45,51 @@ const RISKY: &[&str] = &[
     "apply now",
     "send application",
     "finish application",
+    "order now",
+    "confirm order",
+    "confirm purchase",
+    "subscribe",
+    "unsubscribe",
+    "donate",
+    "withdraw",
+    "discard",
+    "overwrite",
+    "replace",
+    "factory reset",
+    "reset this pc",
+    "shut down",
+    "restart",
+    "close account",
+    "deactivate",
+    "senden",
+    "absenden",
+    "löschen",
+    "kaufen",
+    "bezahlen",
+    "envoyer",
+    "supprimer",
+    "acheter",
+    "enviar",
+    "eliminar",
+    "borrar",
+    "comprar",
+    "pagar",
+    "excluir",
+    "invia",
+    "elimina",
 ];
 
-const TAKEN_OVER: &str = "the user took over. Stop now and say where you got to.";
-
 /// Programs that can run anything at all.
-const SHELLS: &[&str] = &["cmd", "powershell", "pwsh", "wt", "regedit", "bash", "wsl"];
+const SHELLS: &[&str] = &[
+    "cmd", "powershell", "pwsh", "powershell_ise", "wt", "regedit", "bash", "wsl", "mshta", "wscript",
+    "cscript", "rundll32", "msiexec", "reg", "schtasks", "sc", "diskpart",
+];
+
+/// Programs in which Enter runs whatever has been typed.
+const TERMINALS: &[&str] = &[
+    "windowsterminal", "windowsterminalpreview", "openconsole", "conhost", "cmd", "powershell",
+    "pwsh", "powershell_ise", "wsl", "bash", "mintty", "alacritty", "wezterm-gui", "putty",
+];
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -74,8 +115,14 @@ struct Server {
     ring: Option<overlay::Overlay>,
     /// The window opened for this round, which is all it may put input into.
     mine: Option<HWND>,
-    /// The program the model last saw. Input meant for it goes nowhere else.
+    /// The window the model last saw, and its program. Input meant for it goes
+    /// nowhere else.
     facing: String,
+    faced: HWND,
+    /// What was last typed, which is what Enter would run in a terminal.
+    typed: String,
+    /// What the steps of this call have been asked to read on their way.
+    reads: Vec<Value>,
     /// Thumbnail of the last picture the model was given.
     shown: Vec<u8>,
     /// Rounds need proof and leave a path. A single task needs neither.
@@ -111,10 +158,19 @@ fn known_options(path: &str, name: &str) -> Option<Vec<String>> {
     Some(options.split(" | ").map(String::from).collect())
 }
 
+/// An option without what a path uses for itself. It is still found by it.
+fn plain_option(option: &str) -> String {
+    let option = option.replace('[', "(").replace(']', ")").replace('|', "/");
+    clip(&option, 200)
+}
+
 /// `fill "Email", "Phone"; click "Next"; wait`, in the order it was done.
 fn tell_way(way: &[Went], lists: &HashMap<String, Vec<String>>) -> String {
     let field = |name: &String| match lists.get(name) {
-        Some(options) => format!("{name:?} one of [{}]", options.join(" | ")),
+        Some(options) => {
+            let options: Vec<String> = options.iter().map(|o| plain_option(o)).collect();
+            format!("{name:?} one of [{}]", options.join(" | "))
+        }
         None => format!("{name:?}"),
     };
     let mut out: Vec<String> = Vec::new();
@@ -147,6 +203,12 @@ impl Server {
         self.state.is_some() && (self.turn.is_none() || self.allowed() != self.turn)
     }
 
+    /// Lets typing, however long, stop when this turn is over.
+    fn act_for_turn(&self) {
+        let file = self.state.as_ref().map(|dir| dir.join("turn"));
+        desktop::act_for(file.map(|file| (file, self.turn.clone().unwrap_or_default())));
+    }
+
     fn note(&self, name: &str, text: &str) {
         if let Some(dir) = &self.state {
             let _ = std::fs::write(dir.join(name), text);
@@ -156,9 +218,13 @@ impl Server {
     // ------------------------------------------------------------ seeing
 
     fn look(&mut self, image: bool, full: bool, find: Option<&str>) -> Vec<Value> {
-        self.facing = desktop::program(self.ui.window());
+        self.faced = self.ui.window();
+        self.facing = desktop::program(self.faced);
         self.monitor = desktop::monitor();
         let mut text = trace::time("view", || self.ui.view(full, find));
+        if trace::may_record(self.faced.0 as isize) {
+            trace::event("told", json!({"text": text}));
+        }
         let place = self.ui.place();
         if !self.ui.address.is_empty()
             && !self.guided.contains(&place)
@@ -177,27 +243,29 @@ impl Server {
         } else if image {
             self.shown = glance;
             let (width, height) = desktop::view_size(self.monitor);
-            text += &format!("picture: {width}x{height}, x and y refer to it\n");
-            content.push(json!({"type": "image", "mimeType": "image/jpeg",
-                "data": STANDARD.encode(desktop::screenshot(self.monitor))}));
+            let picture = desktop::screenshot(self.monitor);
+            // An empty picture would be refused, and the whole conversation with it.
+            if picture.is_empty() {
+                text += "there is no picture: no monitor is on\n";
+            } else {
+                text += &format!("picture: {width}x{height}, x and y refer to it\n");
+                content.push(json!({"type": "image", "mimeType": "image/jpeg",
+                    "data": STANDARD.encode(picture)}));
+            }
         }
         content.insert(0, json!({"type": "text", "text": text}));
         content
     }
 
-    fn to_screen(&self, x: i64, y: i64) -> (i32, i32) {
-        let (width, _) = desktop::view_size(self.monitor);
-        let scale = (self.monitor.right - self.monitor.left) as f64 / width as f64;
-        (
-            self.monitor.left + (x as f64 * scale) as i32,
-            self.monitor.top + (y as f64 * scale) as i32,
-        )
+    fn to_screen(&self, x: i64, y: i64) -> Result<(i32, i32), String> {
+        on_monitor(self.monitor, x, y)
     }
 
     /// The control a step means: by number, or by its exact name.
     fn element(&mut self, step: &Value) -> Result<Option<u32>, String> {
-        if let Some(id) = step["el"].as_u64() {
-            return Ok(Some(id as u32));
+        if let Some(id) = whole(&step["el"]).filter(|_| !step["el"].is_string()) {
+            let id = u32::try_from(id).map_err(|_| format!("there is no [{id}]"))?;
+            return Ok(Some(id));
         }
         let Some(name) = step["el"].as_str() else {
             return Ok(None);
@@ -227,8 +295,8 @@ impl Server {
         if let Some(id) = self.element(step)? {
             return self.ui.aim(id);
         }
-        match (step["x"].as_i64(), step["y"].as_i64()) {
-            (Some(x), Some(y)) => Ok(self.to_screen(x, y)),
+        match (whole(&step["x"]), whole(&step["y"])) {
+            (Some(x), Some(y)) => self.to_screen(x, y),
             _ => Err("this step needs `el`, or `x` and `y`".into()),
         }
     }
@@ -253,7 +321,9 @@ impl Server {
             }
             "key" => {
                 let combo = text.to_lowercase();
-                if combo.contains("shift") && combo.contains("del") {
+                if let Some(run) = self.would_run(&combo) {
+                    Some(run)
+                } else if combo.contains("shift") && combo.contains("del") {
                     Some(Threshold {
                         what: "delete permanently (Shift+Delete)".into(),
                         habit: None,
@@ -263,6 +333,11 @@ impl Server {
                 } else {
                     None
                 }
+            }
+            // A new line in a terminal is Enter.
+            "type" if text.trim_end_matches(' ').contains(['\n', '\r']) => {
+                self.typed = text.trim().to_string();
+                self.would_run("enter")
             }
             "open" if runs_code(&text.to_lowercase()) => Some(Threshold {
                 what: format!("open {text}"),
@@ -281,6 +356,26 @@ impl Server {
             }),
             (found, None) => found,
         }
+    }
+
+    /// Enter in a terminal, the Run box or the Start menu runs what was typed.
+    fn would_run(&self, combo: &str) -> Option<Threshold> {
+        let front = unsafe { GetForegroundWindow() };
+        let program = desktop::program(front);
+        let typed = clip(&self.typed, 200);
+        let runs = if TERMINALS.contains(&program.as_str()) {
+            sends(combo) || combo.contains("ctrl+m") || combo.contains("ctrl+j")
+        } else {
+            let launcher = matches!(program.as_str(), "searchhost" | "startmenuexperiencehost")
+                || program == "explorer" && desktop::class(front) == "#32770";
+            let typed = typed.to_lowercase();
+            let first = typed.split_whitespace().next().unwrap_or("");
+            launcher && sends(combo) && (runs_code(&typed) || runs_code(first))
+        };
+        runs.then(|| Threshold {
+            what: format!("run {typed:?} in {program}"),
+            habit: None,
+        })
     }
 
     /// Enter presses the focused button, or sends whatever a field belongs to.
@@ -475,9 +570,9 @@ impl Server {
         let id = self.element(step)?;
         let control = match id {
             Some(id) => Some(self.ui.find_again(id)?),
-            None => match (step["x"].as_i64(), step["y"].as_i64()) {
+            None => match (whole(&step["x"]), whole(&step["y"])) {
                 (Some(x), Some(y)) => {
-                    let (x, y) = self.to_screen(x, y);
+                    let (x, y) = self.to_screen(x, y)?;
                     self.ui.at(x, y)
                 }
                 _ => None,
@@ -525,11 +620,11 @@ impl Server {
                 }
             }
             "drag" => {
-                let (Some(x), Some(y)) = (step["to_x"].as_i64(), step["to_y"].as_i64()) else {
+                let (Some(x), Some(y)) = (whole(&step["to_x"]), whole(&step["to_y"])) else {
                     return Err("drag needs `to_x` and `to_y`".into());
                 };
                 let from = self.target(step)?;
-                desktop::drag(from, self.to_screen(x, y), self.glide);
+                desktop::drag(from, self.to_screen(x, y)?, self.glide);
             }
             "scroll" => {
                 let m = self.monitor;
@@ -540,18 +635,49 @@ impl Server {
                     middle
                 };
                 desktop::move_to(x, y, self.glide);
-                desktop::scroll(step["amount"].as_i64().unwrap_or(-5).clamp(-100, 100) as i32);
+                desktop::scroll(whole(&step["amount"]).unwrap_or(-5).clamp(-100, 100) as i32);
             }
             "fill" => return self.fill(step),
-            "type" => self.type_text(step, text)?,
-            "key" => desktop::press(text)?,
+            "type" => {
+                self.typed = text.trim().to_string();
+                self.type_text(step, text)?;
+            }
+            "key" => {
+                let front = unsafe { GetForegroundWindow() };
+                desktop::press(text)?;
+                // These bring up something else, which what follows is meant for.
+                let combo = text.to_lowercase();
+                if ["win", "cmd", "meta", "super", "alt+tab", "alt+f4"]
+                    .iter()
+                    .any(|k| combo.contains(k))
+                {
+                    let start = Instant::now();
+                    while unsafe { GetForegroundWindow() } == front && start.elapsed() < ms(600) {
+                        sleep(ms(15));
+                    }
+                }
+            }
             "open" => {
                 if text.to_lowercase().contains(".mach9") {
                     return Err("Mach Nine's own settings are the user's to change".into());
                 }
                 desktop::open(text)?;
             }
-            "focus" => desktop::focus(text)?,
+            "focus" => go::to(&mut self.ui, text)?,
+            "read" => {
+                self.ui.ready(ms(4000), || !self.stopped());
+                // A page in a tab that was asleep takes a moment to draw.
+                let start = Instant::now();
+                self.ui.refresh();
+                while self.ui.sparse() && start.elapsed() < ms(1500) && !self.stopped() {
+                    sleep(ms(60));
+                    self.ui.refresh();
+                }
+                let find = Some(text).filter(|t| !squash(t).is_empty());
+                let read = self.look(false, true, find);
+                self.reads.extend(read);
+                return Ok(());
+            }
             "wait" => {
                 self.went(Went::Wait);
                 return self.wait(step, text);
@@ -711,7 +837,7 @@ impl Server {
         if before.as_ref().is_some_and(|c| c.password) {
             return Err("that is a password field: ask the user to fill it in".into());
         }
-        desktop::type_text(text, || !self.stopped());
+        desktop::type_text(text)?;
         // Where the field can be read, make sure the words arrived.
         if let Some(field) = before.filter(|c| c.kind == "edit") {
             let start = Instant::now();
@@ -744,7 +870,7 @@ impl Server {
     /// Watches for something without bothering the model.
     fn wait(&mut self, step: &Value, text: &str) -> Result<(), String> {
         let gone = step["gone"].as_bool().unwrap_or(false);
-        let most = ms(step["ms"].as_u64().unwrap_or(15_000).min(1_800_000));
+        let most = ms(whole(&step["ms"]).unwrap_or(15_000).clamp(0, 1_800_000) as u64);
         if text.is_empty() {
             self.ui.ready(most, || !self.stopped());
             return Ok(());
@@ -801,6 +927,7 @@ impl Server {
             self.held += start.elapsed();
         }
         self.turn = self.allowed();
+        self.act_for_turn();
         if self.ui.eyes.is_none() || self.stopped() {
             return Ok(());
         }
@@ -852,6 +979,7 @@ impl Server {
         };
         let _ = std::fs::remove_file(dir.join("open"));
         self.turn = self.allowed();
+        self.act_for_turn();
         // An address, and a place on the desk if it is to have its own window.
         let (address, slot) = match wanted.split_once('\n') {
             Some((address, slot)) => (address.to_string(), slot.parse::<usize>().ok()),
@@ -906,12 +1034,12 @@ impl Server {
 
     /// Runs steps in order and stops at the first that fails.
     fn act(&mut self, arguments: &Value) -> (Vec<Value>, bool) {
-        let Some(steps) = arguments["steps"].as_array() else {
-            return (
-                vec![json!({"type": "text", "text": "`steps` is missing"})],
-                true,
-            );
+        let steps = match steps_of(arguments) {
+            Ok(steps) => steps,
+            Err(error) => return (vec![json!({"type": "text", "text": error})], true),
         };
+        let steps = &steps;
+        self.reads.clear();
         if let Err(error) = self.take_the_wheel() {
             return (vec![json!({"type": "text", "text": error})], true);
         }
@@ -928,14 +1056,18 @@ impl Server {
         let mut done = 0;
         let mut failure = None;
         let mut program = desktop::program(window);
+        let mut expected = window;
         if !self.facing.is_empty() {
             program = self.facing.clone();
+            expected = self.faced;
         }
-        for step in steps {
-            let front = desktop::program(unsafe { GetForegroundWindow() });
+        desktop::input_was_refused();
+        for (number, step) in steps.iter().enumerate() {
+            let action = step["do"].as_str().unwrap_or("?");
+            let front = unsafe { GetForegroundWindow() };
             let moving = matches!(
                 step["do"].as_str(),
-                Some("open" | "focus" | "wait" | "finish")
+                Some("open" | "focus" | "wait" | "finish" | "read" | "remember")
             );
             let steps_so_far = self.way.as_ref().map_or(0, Vec::len);
             self.catch_up();
@@ -948,11 +1080,29 @@ impl Server {
                 Err(format!(
                     "{title:?} came to the front of this round's window"
                 ))
-            } else if front != program && !moving {
+            } else if let (Some(why), false) = (
+                pushed_in(expected, &program, front, number == 0, &there),
+                moving,
+            ) {
                 // Never type into a window that pushed itself in front.
-                Err(format!("{front} came to the front instead of {program}"))
+                Err(why)
+            } else if !moving && action != "point" && desktop::out_of_reach(front) {
+                Err(format!(
+                    "{program} runs as administrator, and Windows lets no input through to it from here: ask the user to do this part"
+                ))
             } else {
-                trace::time(&format!("step {}", step["do"]), || self.step(step))
+                let span = trace::begin(&format!("step {action}"), json!({"number": number + 1}));
+                let result = self.step(step);
+                let result = match result {
+                    Ok(()) if desktop::input_was_refused() => Err("Windows refused the input: the PC is locked, or asks for an administrator".into()),
+                    other => other,
+                };
+                span.end(match &result {
+                    Ok(()) => json!("ok"),
+                    Err(error) if trace::full() => json!({"error": error}),
+                    Err(_) => json!({"error": "see the reply"}),
+                });
+                result
             };
             // Going somewhere else on purpose makes that this round's window.
             if self.mine.is_some()
@@ -962,9 +1112,11 @@ impl Server {
                 self.mine = Some(unsafe { GetForegroundWindow() });
             }
             if step["do"] != "wait" {
-                program = desktop::program(unsafe { GetForegroundWindow() });
+                expected = unsafe { GetForegroundWindow() };
+                program = desktop::program(expected);
             }
             if let Err(error) = result {
+                trace::evidence(if trace::full() { &error } else { action });
                 // What did not work is not part of the way. The fields of a form
                 // that did take are.
                 if let Some(way) = self.way.as_mut().filter(|_| step["do"] != "fill") {
@@ -980,8 +1132,10 @@ impl Server {
             summary += &format!("; step {} failed: {failure}", done + 1);
         }
         let mut content = vec![json!({"type": "text", "text": summary})];
-        let only_finish = steps.last().is_some_and(|s| s["do"] == "finish") && failure.is_none();
-        if !only_finish {
+        content.append(&mut self.reads);
+        let last = steps.last().map(|s| &s["do"]);
+        let told = last.is_some_and(|d| *d == "finish" || *d == "read") && failure.is_none();
+        if !told {
             trace::time("ready", || {
                 self.ui.ready(ms(8000), || !self.stopped());
                 if !before.is_empty() && self.ui.sparse() {
@@ -998,14 +1152,90 @@ impl Server {
     }
 }
 
+/// The steps of a call, forgiving a list that was sent as text, or one step
+/// that was sent without a list.
+fn steps_of(arguments: &Value) -> Result<Vec<Value>, String> {
+    let steps = match &arguments["steps"] {
+        Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+        other => other.clone(),
+    };
+    let steps = match steps {
+        Value::Array(steps) => steps,
+        step @ Value::Object(_) => vec![step],
+        _ => return Err("`steps` must be a list of steps".into()),
+    };
+    match steps.iter().position(|s| !s.is_object()) {
+        Some(at) => Err(format!("step {} is not a step: nothing was done", at + 1)),
+        None => Ok(steps),
+    }
+}
+
+/// A whole number, however it was written.
+fn whole(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(n) => n.as_i64().or_else(|| {
+            let n = n.as_f64()?.round();
+            (n.abs() < 1e9).then_some(n as i64)
+        }),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// A place in the picture, on the screen. Outside the picture there is nothing
+/// that anybody can have meant.
+fn on_monitor(monitor: RECT, x: i64, y: i64) -> Result<(i32, i32), String> {
+    let (width, height) = desktop::view_size(monitor);
+    if !(0..width as i64).contains(&x) || !(0..height as i64).contains(&y) {
+        return Err(format!("{x},{y} is outside the picture, which is {width}x{height}"));
+    }
+    let scale = (monitor.right - monitor.left) as f64 / width as f64;
+    Ok((
+        monitor.left + (x as f64 * scale) as i32,
+        monitor.top + (y as f64 * scale) as i32,
+    ))
+}
+
+/// Why the window in front is not one that the next step can be meant for.
+fn pushed_in(
+    expected: HWND,
+    program: &str,
+    front: HWND,
+    first: bool,
+    there: &[isize],
+) -> Option<String> {
+    if front == expected {
+        return None;
+    }
+    let now = desktop::program(front);
+    if now != program {
+        return Some(format!("{now} came to the front instead of {program}"));
+    }
+    // The same program. A dialog belongs to its window, and closing one window
+    // leaves another. But one that was there all along, or that came up since
+    // the model last looked, is not what it means.
+    let stranger = first || there.contains(&(front.0 as isize)) && desktop::is_up(expected);
+    (stranger && !desktop::related(front, expected)).then(|| {
+        format!(
+            "another window of {program} is in front now: {:?}",
+            clip(&desktop::title(front), 80)
+        )
+    })
+}
+
 fn pressable(control: &Control) -> bool {
     matches!(control.kind, "button" | "menuitem" | "link")
 }
 
 /// Whether a key press can trigger whatever has the focus.
 fn sends(combo: &str) -> bool {
-    let last = combo.rsplit('+').next().unwrap_or("").trim();
-    matches!(last, "enter" | "return" | "space") && !combo.contains("shift")
+    desktop::chords(combo).iter().any(|chord| {
+        let last = chord.last().map_or("", String::as_str);
+        // Alt+S is how some mail programs send.
+        let sends = matches!(last, "enter" | "return" | "space" | "spacebar")
+            || last == "s" && chord.iter().any(|k| k == "alt");
+        sends && !chord.iter().any(|k| k == "shift")
+    })
 }
 
 fn risky(name: &str) -> bool {
@@ -1050,10 +1280,10 @@ fn tools() -> Value {
                     "steps": {"type": "array", "items": {
                         "type": "object",
                         "properties": {
-                            "do": {"enum": ["fill", "click", "double_click", "right_click", "type", "key", "wait", "open", "focus", "scroll", "drag", "point", "remember", "finish"]},
+                            "do": {"enum": ["fill", "click", "double_click", "right_click", "type", "key", "wait", "open", "focus", "scroll", "drag", "read", "point", "remember", "finish"]},
                             "el": {"type": ["integer", "string"], "description": "control number, or its exact name"},
                             "fields": {"type": "object", "description": "fill: control number (or exact name, or question) to value. Text, true/false, an option's name (also for a group), a list of them, or a full file path for an upload button."},
-                            "text": {"type": "string", "description": "type: the text. key: e.g. ctrl+s. wait: words you are sure will appear, or none to wait until the page is ready. open: app, file or URL. focus: part of a window title. point: caption. remember: a lasting preference. finish: proof, words quoted from the screen."},
+                            "text": {"type": "string", "description": "type: the text. key: e.g. ctrl+s. wait: words you are sure will appear, or none to wait until the page is ready. open: app, file or URL. focus: part of the title of a window or a tab, in any program. read: words to look for, or none for the whole window. point: caption. remember: a lasting preference. finish: proof, words quoted from the screen."},
                             "say": {"type": "string", "description": "finish: one short sentence for the user"},
                             "gone": {"type": "boolean", "description": "wait until the words are gone"},
                             "ms": {"type": "integer", "description": "longest wait"},
@@ -1096,6 +1326,9 @@ pub fn serve() {
         ring: None,
         mine: None,
         facing: String::new(),
+        faced: HWND::default(),
+        typed: String::new(),
+        reads: Vec::new(),
         shown: Vec::new(),
         looping: std::env::var_os("MACH9_LOOP").is_some(),
         acted: Duration::ZERO,
@@ -1108,8 +1341,9 @@ pub fn serve() {
     let mut out = std::io::stdout().lock();
     let (sender, lines) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-            let _ = sender.send(line);
+        for line in std::io::stdin().lock().split(b'\n').map_while(Result::ok) {
+            // One bad byte is no reason to stop listening.
+            let _ = sender.send(String::from_utf8_lossy(&line).into_owned());
         }
     });
     loop {
@@ -1117,12 +1351,16 @@ pub fn serve() {
         let line = match lines.recv_timeout(ms(10)) {
             Ok(line) => line,
             Err(RecvTimeoutError::Timeout) => {
-                server.running_start();
+                let work = AssertUnwindSafe(|| server.running_start());
+                if catch_unwind(work).is_err() {
+                    server.note("opened", "the page did not open\n");
+                }
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            trace::event("not json", json!({"length": line.len()}));
             continue;
         };
         // Notifications carry no id and want no answer.
@@ -1141,7 +1379,10 @@ pub fn serve() {
             Some("tools/call") => {
                 let arguments = &params["arguments"];
                 let start = Instant::now();
-                let (content, failed) = match params["name"].as_str() {
+                server.note("working", "");
+                let name = params["name"].as_str().unwrap_or("?");
+                let span = trace::begin(&format!("call {name}"), trace::bare(arguments));
+                let work = AssertUnwindSafe(|| match params["name"].as_str() {
                     Some("see") => {
                         let image = arguments["image"].as_bool().unwrap_or(false);
                         if image {
@@ -1152,7 +1393,17 @@ pub fn serve() {
                     }
                     Some("act") => server.act(arguments),
                     _ => (vec![json!({"type": "text", "text": "unknown tool"})], true),
-                };
+                });
+                // Whatever goes wrong in one call, the next one gets its chance.
+                let (content, failed) = catch_unwind(work).unwrap_or_else(|_| {
+                    let text = "Mach Nine itself failed at that. Look again, and go another way";
+                    (vec![json!({"type": "text", "text": text})], true)
+                });
+                let size: usize = content.iter().map(|c| c["text"].as_str().map_or(0, str::len)).sum();
+                span.end(json!({"failed": failed, "characters": size}));
+                if let Some(dir) = &server.state {
+                    let _ = std::fs::remove_file(dir.join("working"));
+                }
                 server.acted += start.elapsed() - std::mem::take(&mut server.held);
                 server.note("acted", &server.acted.as_millis().to_string());
                 // What was added until now travels back with this answer.
@@ -1234,6 +1485,39 @@ mod tests {
     }
 
     #[test]
+    fn a_way_tells_what_every_list_offers_whatever_that_is() {
+        crate::chance::often(3000, |c| {
+            let names: Vec<String> = (0..1 + c.below(4)).map(|i| format!("{i} {}", c.text(4))).collect();
+            let mut lists = HashMap::new();
+            for name in &names {
+                let options: Vec<String> = (0..1 + c.below(4)).map(|i| format!("{i}{}", c.text(3))).collect();
+                lists.insert(name.clone(), options);
+            }
+            let way: Vec<Went> = names.iter().cloned().map(Went::Fill).collect();
+            let told = tell_way(&way, &lists);
+            for name in &names {
+                let known = known_options(&told, name).expect(&told);
+                assert_eq!(known.len(), lists[name].len(), "{told}");
+                for (known, real) in known.iter().zip(&lists[name]) {
+                    assert_eq!(*known, plain_option(real), "{told}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn no_step_however_mangled_breaks_the_reading_of_it() {
+        crate::chance::often(3000, |c| {
+            let step = json!({"do": c.text(2), "el": c.text(2), "text": c.text(4), "x": c.text(1), "ms": c.text(1)});
+            let text = step.to_string();
+            let cut: String = text.chars().take(c.below(text.chars().count() + 1)).collect();
+            let _ = steps_of(&json!({"steps": cut}));
+            assert_eq!(steps_of(&json!({"steps": format!("[{text}]")})), Ok(vec![step.clone()]));
+            let _ = (whole(&step["x"]), risky(&c.text(4)), runs_code(&c.text(4)), sends(&c.text(4)));
+        });
+    }
+
+    #[test]
     fn what_a_list_offers_is_not_forgotten_by_the_next_round() {
         let path = r#"fill "City", "Gender" one of [Male | Decline (he/him)], "Pet"; wait"#;
         let known = known_options(path, "Gender").unwrap();
@@ -1245,5 +1529,39 @@ mod tests {
     fn enter_and_space_can_send_but_shift_enter_cannot() {
         assert!(sends("enter") && sends("ctrl+enter") && sends("space"));
         assert!(!sends("shift+enter") && !sends("tab") && !sends("ctrl+s"));
+        // However it is written, and wherever in a row of keys it stands.
+        for combo in ["Enter", "ctrl + enter", "tab tab enter", "enter tab", "alt+s", "spacebar"] {
+            assert!(sends(combo), "{combo}");
+        }
+        assert!(!sends("") && !sends("ctrl+alt+shift+s") && !sends("alt+down"));
+    }
+
+    #[test]
+    fn steps_are_taken_however_they_come_but_never_by_halves() {
+        let one = json!({"do": "wait"});
+        for steps in [json!([one]), json!(one), json!("[{\"do\": \"wait\"}]")] {
+            assert_eq!(steps_of(&json!({"steps": steps})), Ok(vec![one.clone()]));
+        }
+        for wrong in [json!(null), json!(3), json!("wait"), json!([one, "wait"]), json!([null])] {
+            assert!(steps_of(&json!({"steps": wrong})).is_err(), "{wrong}");
+        }
+        assert!(steps_of(&json!({})).is_err() && steps_of(&json!(null)).is_err());
+        assert_eq!(steps_of(&json!({"steps": []})), Ok(vec![]));
+    }
+
+    #[test]
+    fn numbers_are_whole_and_places_are_in_the_picture() {
+        for (value, number) in [(json!(3), Some(3)), (json!(3.4), Some(3)), (json!(" 12 "), Some(12)),
+            (json!(-5), Some(-5)), (json!(1e300), None), (json!("x"), None), (json!(null), None), (json!(true), None)] {
+            assert_eq!(whole(&value), number, "{value}");
+        }
+        // A second monitor, left of the first and twice as wide as the picture.
+        let monitor = RECT { left: -2732, top: 100, right: 0, bottom: 1636 };
+        assert_eq!(on_monitor(monitor, 0, 0), Ok((-2732, 100)));
+        assert_eq!(on_monitor(monitor, 1365, 767), Ok((-2, 1634)));
+        for (x, y) in [(1366, 0), (0, 768), (-1, 5), (5, -1), (i64::MAX, 0)] {
+            assert!(on_monitor(monitor, x, y).is_err(), "{x},{y}");
+        }
+        assert!(on_monitor(RECT::default(), 0, 0).is_err());
     }
 }

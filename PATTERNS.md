@@ -37,7 +37,8 @@ slower and dearer, and old screens mislead.**
 Therefore: start each item of a loop with an empty conversation. Carry forward
 only two small things on disk: what the user prefers, and what has been finished.
 
-Completed by 2a A running start, 2b The trodden path, 3 The ledger, 11 House rules.
+Completed by 2a A running start, 2b The trodden path, 2c Think ahead, 2d Show it once,
+3 The ledger, 11 House rules.
 
 ## 2a. A running start ★★
 
@@ -58,6 +59,30 @@ the next item, not the last. Give the path to the model as advice. Let it take t
 whole route in one breath, and let 4, 9 and 12a stop it where the page has changed.
 
 Completed by 4 One breath, 9 Proof of touch, 12a No surprises at the threshold.
+
+## 2c. Think ahead ★★
+
+**While the model thinks, the hands are idle; while the hands work, the model is.
+But two pilots must never both have the wheel, and a plan made early must not act
+early.**
+
+Therefore: open the next page and let its round think while this one acts. Give each
+round a window of its own, set a little apart, because a browser stops telling what
+is in a window that is wholly covered. Let the round behind read and never touch.
+Hold its finished plan at the door until the hands are free, and let each round put
+input into its own window only.
+
+Completed by 3 The ledger, 13 One hand on the wheel.
+
+## 2d. Show it once ★★
+
+**Some things are easier done than described, but a recording repeats the example
+along with the rule.**
+
+Therefore: watch the user do it by hand and write down what was pressed and filled,
+by name and not by position. Give that to the model as an example, and let it tell
+what belonged to the example from what stays the same. Never read a password, and
+do not log keys: note what a field held before and after.
 
 ## 3. The ledger ★★
 
@@ -183,6 +208,19 @@ proof that something was sent must be new since the press.
 Therefore: the user's hand always wins, at once, and the pilot says why it stopped.
 Only one pilot may drive at a time.
 
+Completed by 13a Talk over it.
+
+## 13a. Talk over it ★
+
+**People start explaining before they have finished thinking, and correct
+themselves as they go. Waiting for the end is slow, and acting on the middle is
+rash.**
+
+Therefore: begin at the first pause, with what is safe. Take whatever is added as
+part of the same task. Do nothing final while they are still talking, nor on a plan
+made before the last thing they said. "Stop" is an order to the program, never
+something for the model to consider.
+
 ## 14. The stopwatch in the wall ★★
 
 **What is not measured drifts, and a speed-up that breaks something is worthless.**
@@ -282,20 +320,4 @@ Measured and left out: **acting while the model is still writing.** It would sav
 half a second a page, and two parties would have to agree on which steps were
 already done. That is a bad trade next to "never press Submit twice".
 
-
-**v4, the plan.** Three conflicts that v3 left standing. Conjectures until measured.
-
-- **Think ahead** (completes 2). In a list, 3 s of every 8 are spent waiting for the
-  model, with the hands idle. The next page can be open and being thought about
-  while this one is filled in. But two pilots must never both have the wheel, a
-  window that is wholly covered stops telling what is in it, and a plan made early
-  must not act early. So: one window each, set apart so that each keeps an edge in
-  sight; read without touching; and hold the finished plan at the door until the
-  hands are free.
-- **Talk over it** (completes 13). A person starts explaining before they have
-  finished thinking, and corrects themselves. So: begin at the first pause, take
-  what is added as part of the same task, and do nothing final while they are still
-  talking. "Stop" is obeyed by the program, not put to the model.
-- **Show it once** (completes 2b). Some things are easier shown than said. So: watch
-  the user do it by hand, write down what was pressed and filled by name, and let
-  the model tell the example from the rule. Passwords are never written down.
+@@V4@@

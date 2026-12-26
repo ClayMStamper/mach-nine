@@ -180,7 +180,7 @@ fn a_loop_does_each_job_once() {
     std::thread::sleep(std::time::Duration::from_secs(4));
     let run = || {
         let start = Instant::now();
-        let output = Command::new(env!("CARGO_BIN_EXE_mach9"))
+        let output = mach9()
             .args(["--each", list.to_str().unwrap()])
             .arg("In the window titled \"Apply: {}\", complete and submit the job application.")
             .env("MACH9_HOME", &home)
@@ -272,7 +272,7 @@ fn list_run(stop_at: Option<f32>) {
     std::thread::sleep(std::time::Duration::from_secs(2));
     let start = Instant::now();
     let run = || {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_mach9"))
+        let mut child = mach9()
             .args(["--each", list.to_str().unwrap()])
             .arg("Complete and submit the job application at {}")
             .env("MACH9_HOME", &home)
@@ -405,7 +405,7 @@ fn the_last_word_rides_along() {
     std::fs::create_dir_all(&home).unwrap();
     let _browser = Browser::open(&site.url("/apply/7"));
     std::thread::sleep(std::time::Duration::from_secs(3));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mach9"))
+    let mut child = mach9()
         .env("MACH9_HOME", &home)
         .env("MACH9_ASK_SECONDS", "5")
         .stdin(Stdio::piped())
@@ -445,7 +445,7 @@ fn the_last_word_rides_along() {
 fn talk_to_it(home: &std::path::Path, script: &str) -> Vec<(f32, String)> {
     let file = home.join("said.tsv");
     std::fs::write(&file, script).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mach9"))
+    let mut child = mach9()
         .arg("--listen")
         .env("MACH9_HOME", home)
         .env("MACH9_EARS", &file)
@@ -590,7 +590,7 @@ fn shown_once_it_can_do_the_next_one() {
     let _browser = Browser::open(&site.url("/apply/7"));
     std::thread::sleep(std::time::Duration::from_secs(3));
     let start = Instant::now();
-    let output = Command::new(env!("CARGO_BIN_EXE_mach9"))
+    let output = mach9()
         .args(["--like", "apply", "Grace Hopper, grace@example.test, Boston, Massachusetts, United States. Authorized, but she \
              does need sponsorship. 40 years of experience. Same reason for wanting to work here. She approves submitting this practice page."])
         .env("MACH9_HOME", &home)

@@ -7,10 +7,13 @@
 compile_error!("Mach Nine only runs on Windows.");
 
 mod busy;
+#[cfg(test)]
+mod chance;
 mod desktop;
 mod ears;
 mod form;
 mod front;
+mod go;
 mod home;
 mod mcp;
 mod overlay;
@@ -28,8 +31,17 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("mcp") => mcp::serve(),
+    if args.first().is_some_and(|a| a == "trace") {
+        return trace::show(args.get(1).map(String::as_str));
+    }
+    let role = match args.first().map(String::as_str) {
+        Some(role @ ("mcp" | "watch")) => role,
+        _ => "front",
+    };
+    trace::start(role);
+    desktop::live_no_longer_than_parent();
+    match role {
+        "mcp" => mcp::serve(),
         _ => front::run(args),
     }
 }

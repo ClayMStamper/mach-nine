@@ -25,13 +25,51 @@ pub fn unguessable() -> String {
     format!("screen-{:016x}", word())
 }
 
-fn append(file: &Path, line: &str) -> std::io::Result<()> {
+fn append(path: &Path, line: &str) -> std::io::Result<()> {
+    // A crash can leave half a line, which must not swallow the next one.
+    let torn = std::fs::read(path).is_ok_and(|all| all.last().is_some_and(|b| *b != b'\n'));
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(file)?;
-    writeln!(file, "{line}")?;
+        .open(path)?;
+    let line = format!("{}{line}\n", if torn { "\n" } else { "" });
+    file.write_all(line.as_bytes())?;
     file.sync_all()
+}
+
+/// Text as people save it: `>` in an old PowerShell writes UTF-16, and Notepad
+/// may put a mark in front.
+pub fn read_text(path: &Path) -> std::io::Result<String> {
+    Ok(decode(&std::fs::read(path)?))
+}
+
+fn decode(bytes: &[u8]) -> String {
+    let wide = |of: fn([u8; 2]) -> u16| {
+        let units = bytes[2..].chunks_exact(2).map(|p| of([p[0], p[1]]));
+        String::from_utf16_lossy(&units.collect::<Vec<u16>>())
+    };
+    match bytes {
+        [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into(),
+        _ => String::from_utf8_lossy(bytes).into(),
+    }
+}
+
+/// Folders of runs that ended without a chance to tidy up.
+pub fn sweep(temp: &Path) {
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let mut parts = name.split('-');
+        let (Some("mach9"), Some(id), Some(_), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if id.parse().is_ok_and(|id| !crate::desktop::is_running(id)) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 // ---------------------------------------------------------------- rules
@@ -48,7 +86,7 @@ pub fn rules() -> String {
     files.sort();
     let text: Vec<String> = files
         .iter()
-        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .filter_map(|f| read_text(f).ok())
         .collect();
     text.join("\n").chars().take(20_000).collect()
 }
@@ -72,7 +110,7 @@ pub fn permission(place: &str, act: &str, name: &str) -> String {
 }
 
 pub fn is_allowed(permission: &str) -> bool {
-    std::fs::read_to_string(dir().join("allowed.txt"))
+    read_text(&dir().join("allowed.txt"))
         .is_ok_and(|all| all.lines().any(|line| squash(line) == permission))
 }
 
@@ -101,15 +139,18 @@ pub fn path(place: &str) -> Option<String> {
 }
 
 pub fn keep_path(place: &str, steps: &str) {
-    let _ = std::fs::write(path_file(place), steps);
+    // In one move: half a path would lead astray.
+    let (file, part) = (path_file(place), path_file(&format!("{place}.part")));
+    if std::fs::write(&part, steps).is_ok() {
+        let _ = std::fs::rename(part, file);
+    }
 }
 
 /// `browser.txt`: a program and its arguments, one per line, to open pages with
 /// instead of the usual browser. `{}` stands for the address.
 pub fn browser() -> Option<Vec<String>> {
-    let text = std::fs::read_to_string(dir().join("browser.txt")).ok()?;
+    let text = read_text(&dir().join("browser.txt")).ok()?;
     let lines: Vec<String> = text
-        .trim_start_matches('\u{feff}')
         .lines()
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
@@ -128,6 +169,11 @@ pub enum Past {
     Finished,
     /// Started, and then nothing: it may or may not have gone through.
     Uncertain,
+}
+
+/// An item as the ledger has it: tabs are what it divides its lines with.
+fn in_a_line(item: &str) -> String {
+    item.replace(['\t', '\n', '\r'], " ")
 }
 
 impl Ledger {
@@ -165,7 +211,13 @@ impl Ledger {
     }
 
     pub fn past(&self, item: &str) -> Past {
-        let text = std::fs::read_to_string(&self.0).unwrap_or_default();
+        // A ledger that cannot be read is no reason to do it all again.
+        let text = match read_text(&self.0) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Past::Never,
+            Err(_) => return Past::Uncertain,
+        };
+        let item = in_a_line(item);
         let last = text.lines().rev().find_map(|line| {
             let mut parts = line.split('\t');
             let (_, status, name) = (parts.next()?, parts.next()?, parts.next()?);
@@ -183,7 +235,7 @@ impl Ledger {
             .elapsed()
             .unwrap_or_default()
             .as_secs();
-        let note = note.replace(['\t', '\n', '\r'], " ");
+        let (item, note) = (in_a_line(item), in_a_line(note));
         append(&self.0, &format!("{when}\t{status}\t{item}\t{note}"))
     }
 }
@@ -199,6 +251,77 @@ mod tests {
         assert_ne!(key, permission("evil.com", "click", "Submit application"));
         // A name cannot forge the separator.
         assert_eq!(permission("a", "click", "b | c"), "a | click | b / c");
+    }
+
+    fn ledger(name: &str) -> Ledger {
+        let list = std::env::temp_dir().join(format!("mach9test-{name}-{}", std::process::id()));
+        let ledger = Ledger::beside(&list);
+        let _ = std::fs::remove_file(ledger.path());
+        ledger
+    }
+
+    #[test]
+    fn an_item_with_tabs_in_it_is_not_done_twice() {
+        let ledger = ledger("tabs");
+        let item = "https://a.test/1\tAda\tEngineer";
+        ledger.write("done", item, "thanks").unwrap();
+        assert_eq!(ledger.past(item), Past::Finished);
+        assert_eq!(ledger.past("https://a.test/1"), Past::Never);
+        let _ = std::fs::remove_file(ledger.path());
+    }
+
+    #[test]
+    fn a_line_cut_short_by_a_crash_does_not_swallow_the_next() {
+        let ledger = ledger("torn");
+        ledger.write("done", "one", "").unwrap();
+        let whole = std::fs::read(ledger.path()).unwrap();
+        // Wherever it was cut, the next line is still read.
+        for cut in 0..whole.len() {
+            std::fs::write(ledger.path(), &whole[..cut]).unwrap();
+            ledger.write("done", "two", "").unwrap();
+            assert_eq!(ledger.past("two"), Past::Finished, "cut at {cut}");
+        }
+        let _ = std::fs::remove_file(ledger.path());
+    }
+
+    #[test]
+    fn a_ledger_that_cannot_be_read_starts_nothing() {
+        let ledger = ledger("folder");
+        std::fs::create_dir_all(ledger.path()).unwrap();
+        assert_eq!(ledger.past("one"), Past::Uncertain);
+        let _ = std::fs::remove_dir(ledger.path());
+    }
+
+    #[test]
+    fn lists_are_read_however_they_were_saved() {
+        let text = "Zoë\nb";
+        let little: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let big: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(decode(&[&[0xff, 0xfe][..], &little].concat()), text);
+        assert_eq!(decode(&[&[0xfe, 0xff][..], &big].concat()), text);
+        assert_eq!(decode(&[&[0xef, 0xbb, 0xbf][..], text.as_bytes()].concat()), text);
+        assert_eq!(decode(text.as_bytes()), text);
+        assert_eq!(decode(&[0xff, 0xfe, 0x41]), "");
+        assert_eq!(decode(b"caf\xe9"), "caf\u{fffd}");
+        assert_eq!(decode(b""), "");
+    }
+
+    #[test]
+    fn only_folders_of_runs_that_are_over_are_swept() {
+        let temp = std::env::temp_dir().join(format!("mach9test-sweep-{}", std::process::id()));
+        let mut brief = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        let gone = brief.id();
+        brief.wait().unwrap();
+        let ours = std::process::id();
+        let names = [format!("mach9-{gone}-0"), format!("mach9-{ours}-0"), "mach9-home-1".into(),
+            "mach9-notes".into(), format!("other-{gone}-0")];
+        for name in &names {
+            std::fs::create_dir_all(temp.join(name)).unwrap();
+        }
+        sweep(&temp);
+        let left: Vec<bool> = names.iter().map(|n| temp.join(n).exists()).collect();
+        assert_eq!(left, [false, true, true, true, true]);
+        let _ = std::fs::remove_dir_all(temp);
     }
 
     #[test]

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Odd fields</title>
+<style>body{font:16px sans-serif;margin:20px;max-width:900px} p{margin:8px 0} [contenteditable]{border:1px solid #999;min-height:40px;padding:4px}</style>
+</head><body>
+<h1>Odd fields</h1><p>A local test page. Every field here does something that real ones do.</p>
+<p><label>Short code <input id="short" maxlength="5"></label></p>
+<p><label>Shouting <input id="shout" oninput="this.value=this.value.toUpperCase()"></label></p>
+<p><label>Forgetful <input id="forget" oninput="setTimeout(()=>this.value='',5)"></label></p>
+<p><label>Fixed <input id="fixed" readonly value="as is"></label></p>
+<p><label>Asleep <input id="asleep" disabled></label></p>
+<p><label>Wakes up <input id="wakes" disabled></label></p>
+<p><label>Amount <input id="amount" type="number" min="0" max="10"></label></p>
+<p><label>Twin <input id="twin1"></label> <label>Twin <input id="twin2"></label></p>
+<p><input id="nameless" aria-label=""></p>
+<p><label>Plan <select id="plan"><option value="">Choose</option><optgroup label="Monthly"><option>Basic</option><option>Pro</option></optgroup>
+<optgroup label="Yearly"><option value="y1">Basic, yearly</option><option value="y2">Pro, yearly</option></optgroup></select></label></p>
+<p><label for="land">Land</label> <input id="land" role="combobox" aria-expanded="false" aria-autocomplete="list" autocomplete="off"></p>
+<ul id="lands" role="listbox" aria-label="Lands" hidden></ul>
+<p id="rich-label">Letter</p><div id="rich" contenteditable role="textbox" aria-multiline="true" aria-labelledby="rich-label"></div>
+<p><label>Notes <textarea id="notes" rows="3" cols="60"></textarea></label></p>
+<div id="shadow"></div>
+<fieldset><legend>Do you smoke?</legend><label><input type="radio" name="a" value="Yes">Yes</label> <label><input type="radio" name="a" value="No">No</label></fieldset>
+<fieldset><legend>Do you drive?</legend><label><input type="radio" name="b" value="Yes">Yes</label> <label><input type="radio" name="b" value="No">No</label></fieldset>
+<p><button id="talk" onclick="alert('An alert is in the way')">Show alert</button> <button id="report">Report</button></p>
+<p id="said"></p>
+<script>
+const $ = id => document.getElementById(id);
+setTimeout(() => $('wakes').disabled = false, 4000);
+const root = $('shadow').attachShadow({mode: 'closed'});
+root.innerHTML = '<p><label>Hidden depths <input id="deep"></label></p>';
+// The nearly right answer comes first, the right one after it.
+const land = $('land'), list = $('lands');
+let timer;
+land.oninput = () => {
+  clearTimeout(timer); list.innerHTML = ''; const q = land.value.toLowerCase();
+  const show = names => { list.hidden = false; land.setAttribute('aria-expanded', 'true');
+    list.innerHTML = ''; for (const n of names) { const li = document.createElement('li'); li.setAttribute('role', 'option'); li.setAttribute('aria-selected', 'false');
+      li.textContent = n; li.onmousedown = () => { land.value = n; land.dataset.chosen = n; list.hidden = true; list.innerHTML = ''; }; list.append(li); } };
+  if (!q) return;
+  const all = ['United States Minor Outlying Islands', 'United States', 'United Kingdom'].filter(n => n.toLowerCase().includes(q));
+  timer = setTimeout(() => { show(all.slice(0, 1)); timer = setTimeout(() => show(all), 150); }, 60);
+};
+const picked = n => document.querySelector(`input[name=${n}]:checked`)?.value ?? '';
+$('report').onclick = async () => {
+  const state = {rich: $('rich').innerText, deep: root.getElementById('deep').value, land: land.dataset.chosen ?? '', smoke: picked('a'), drive: picked('b')};
+  for (const id of ['short', 'shout', 'forget', 'fixed', 'asleep', 'wakes', 'amount', 'twin1', 'twin2', 'nameless', 'plan', 'notes']) state[id] = $(id).value;
+  await fetch('/submit/odd', {method: 'POST', body: JSON.stringify(state)});
+  $('said').textContent = 'Reported in full.';
+};
+</script></body></html>

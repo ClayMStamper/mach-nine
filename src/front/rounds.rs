@@ -155,12 +155,33 @@ fn close(window: Option<isize>) {
 }
 
 pub fn run(session: &mut Session, events: &Receiver<Event>) -> Result<i32, String> {
+    let mut line = Line {
+        waiting: VecDeque::new(),
+        warm: VecDeque::new(),
+        opened: 0,
+    };
+    let result = go_through(session, events, &mut line);
+    // However it ended, the user gets their desktop back.
+    DRIVING.store(false, SeqCst);
+    // Opened early and never begun: the next run opens them again.
+    for ahead in line.waiting.drain(..) {
+        close(ahead.window);
+    }
+    session.banner = None;
+    session.restore();
+    result
+}
+
+fn go_through(
+    session: &mut Session,
+    events: &Receiver<Event>,
+    line: &mut Line,
+) -> Result<i32, String> {
     let task = session.options.task.clone();
     let (ledger, mut items) = match &session.options.each {
         Some(file) => {
-            let text =
-                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
+            let text = home::read_text(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let lines = text.lines().map(str::trim);
             let mut items: VecDeque<String> = VecDeque::new();
             for line in lines.filter(|l| !l.is_empty() && !l.starts_with('#')) {
                 if !items.iter().any(|i| i == line) {
@@ -198,11 +219,6 @@ pub fn run(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Strin
     let own_window = |item: &String| page_of(item).and_then(desktop::page_window).is_some();
     let abreast =
         each && !session.options.one_by_one && items.len() > 1 && items.iter().all(own_window);
-    let mut line = Line {
-        waiting: VecDeque::new(),
-        warm: VecDeque::new(),
-        opened: 0,
-    };
     if abreast {
         // The first process is already warm: it goes to the head of the line.
         let extra = session.hire().map_err(|e| e.to_string())?;
@@ -347,12 +363,6 @@ pub fn run(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Strin
             break;
         }
     }
-    DRIVING.store(false, SeqCst);
-    // Opened early and never begun: the next run opens them again.
-    for ahead in line.waiting.drain(..) {
-        close(ahead.window);
-    }
-    session.restore();
     println!();
     for status in ["done", "ask", "uncertain", "failed", "stopped"] {
         let these: Vec<&str> = tally

@@ -21,6 +21,7 @@ features = [
     "Win32_Media_Speech",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
     "Win32_System_Threading",
@@ -36,3 +37,10 @@ features = [
 [profile.release]
 lto = true
 strip = true
+
+# For testing: as fast to run, and much faster to build.
+[profile.quick]
+inherits = "release"
+lto = false
+strip = false
+incremental = true

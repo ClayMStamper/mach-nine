@@ -140,6 +140,13 @@ fn mark_of(kind: &str, name: &str) -> u64 {
     hash.finish()
 }
 
+/// One of several pages that share a window.
+pub struct Tab {
+    pub window: HWND,
+    pub name: String,
+    control: Control,
+}
+
 /// Buttons of the window itself, not of what is in it.
 const FRAME: &[&str] = &["minimize", "maximize", "restore", "close"];
 
@@ -703,6 +710,10 @@ impl Ui {
     /// things fits neither.
     pub fn named(&self, name: &str) -> Named {
         let name = squash(name);
+        // Half of what is on a screen has no name. That is not one to go by.
+        if name.is_empty() {
+            return Named::Nothing;
+        }
         let mut found: Vec<u32> = Vec::new();
         for line in &self.order {
             if let Line::Control(id) = line
@@ -956,6 +967,7 @@ impl Ui {
         let start = Instant::now();
         let mut nudged = false;
         let mut proofs = 0;
+        let mut history = String::new();
         let (x, y) = loop {
             sleep(Duration::from_millis(16));
             let next = match id {
@@ -970,7 +982,13 @@ impl Ui {
             let (x, y) = control.center();
             // Browsers answer the first time from a rough sketch and look
             // properly in the background, so only a repeated answer counts.
-            proofs = if still && self.lands_on(&control, x, y) {
+            if crate::trace::full() && !still {
+                history += &format!("{:?} {} ", control.rect, control.visible);
+            }
+            let before = start.elapsed();
+            let lands = self.lands_on(&control, x, y);
+            history += &format!("{lands} {:?}; ", start.elapsed() - before);
+            proofs = if still && lands {
                 proofs + 1
             } else {
                 0
@@ -983,7 +1001,10 @@ impl Ui {
                 nudged = true;
                 scroll_to(&control);
             }
-            if start.elapsed() > Duration::from_millis(1000) {
+            // A machine under load answers slowly. Being right twice in a second
+            // is no reason to give up; being wrong all along is.
+            let most = if proofs > 0 { 3000 } else { 1000 };
+            if start.elapsed() > Duration::from_millis(most) {
                 if still {
                     break (x, y);
                 }
@@ -996,7 +1017,39 @@ impl Ui {
                 .and_then(|e| e.CurrentName())
         };
         let under = under.map(|n| text_of(&n)).unwrap_or_default();
+        if crate::trace::may_record(self.window().0 as isize) {
+            crate::trace::event("covered", self.who_is_at(&control, x, y));
+            crate::trace::event("aim", serde_json::json!(history));
+        }
         Err(format!("{label} is covered by {:?}", clip(&under, 80)))
+    }
+
+    /// For the record: what was asked for, and all that was there instead.
+    fn who_is_at(&self, control: &Control, x: i32, y: i32) -> serde_json::Value {
+        let tell = |e: &IUIAutomationElement| unsafe {
+            let e = e.BuildUpdatedCache(&self.cache).ok()?;
+            let r = e.CachedBoundingRectangle().unwrap_or_default();
+            let id = ints(&e, UIA_RuntimeIdPropertyId);
+            let kind = integer(&e, UIA_ControlTypePropertyId);
+            let name = clip(&string(&e, UIA_NamePropertyId), 40);
+            Some(format!("{kind} {name:?} {id:?} {},{} {},{}", r.left, r.top, r.right, r.bottom))
+        };
+        let mut found = Vec::new();
+        unsafe {
+            if let (Ok(walker), Ok(mut at)) = (self.uia.RawViewWalker(), self.uia.ElementFromPoint(POINT { x, y })) {
+                for _ in 0..8 {
+                    found.push(tell(&at));
+                    let Ok(parent) = walker.GetParentElement(&at) else { break };
+                    at = parent;
+                }
+            }
+        }
+        let same = unsafe {
+            let hit = self.uia.ElementFromPoint(POINT { x, y });
+            hit.and_then(|h| self.uia.CompareElements(&h, &control.handle))
+        };
+        serde_json::json!({"wanted": tell(&control.handle), "at": [x, y], "found": found,
+            "same": format!("{same:?}")})
     }
 
     /// The thing under the point must be the control, inside it, around it, or
@@ -1043,6 +1096,56 @@ impl Ui {
         }
     }
 
+    /// The tabs of a window itself, which are not those that a page in it draws.
+    pub fn tabs(&self, window: HWND) -> Vec<Tab> {
+        let find = || unsafe {
+            let root = self.uia.ElementFromHandle(window)?;
+            let kind = number(UIA_TabItemControlTypeId.0);
+            let which = self
+                .uia
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &kind)?;
+            let found = self.fetch(&root, &which)?;
+            let walker = self.uia.RawViewWalker()?;
+            let in_page = |control: &Control| {
+                let mut above = control.handle.clone();
+                for _ in 0..12 {
+                    let Ok(parent) = walker.GetParentElement(&above) else {
+                        return false;
+                    };
+                    let kind = parent.CurrentControlType();
+                    if kind.is_ok_and(|k| k == UIA_DocumentControlTypeId) {
+                        return true;
+                    }
+                    above = parent;
+                }
+                false
+            };
+            let tabs = found.into_iter().map(|(_, c)| c);
+            let tabs = tabs.filter(|c| !c.name.trim().is_empty() && !in_page(c));
+            Result::Ok(tabs.collect::<Vec<_>>())
+        };
+        let tabs = find().unwrap_or_default().into_iter();
+        tabs.map(|control| Tab {
+            window,
+            name: control.name.clone(),
+            control,
+        })
+        .collect()
+    }
+
+    pub fn is_chosen(&self, tab: &Tab) -> bool {
+        is_on(&tab.control) == Some(true)
+    }
+
+    pub fn choose_tab(&mut self, tab: &Tab) {
+        if !switch(&tab.control)
+            && let Ok((x, y)) = self.aim_at(tab.control.clone(), None)
+        {
+            desktop::move_to(x, y, Duration::ZERO);
+            desktop::click(false, 1);
+        }
+    }
+
     pub fn focused(&self) -> Option<Control> {
         unsafe {
             self.uia
@@ -1063,6 +1166,15 @@ impl Ui {
 
     pub fn same(&self, a: &Control, b: &Control) -> bool {
         unsafe { self.uia.CompareElements(&a.handle, &b.handle) }.is_ok_and(|s| s.as_bool())
+    }
+
+    /// Whether a control is still on the page. One that has gone may go on
+    /// answering, and says that it is empty.
+    pub fn is_there(&self, control: &Control) -> bool {
+        let now = unsafe { control.handle.BuildUpdatedCache(&self.cache) };
+        now.ok().and_then(|e| read(&e)).is_some_and(|now| {
+            now.name == control.name && now.rect.right > now.rect.left && now.rect.bottom > now.rect.top
+        })
     }
 
     /// The thing a person would say is at this point: the button, not the words
@@ -1088,6 +1200,22 @@ impl Ui {
             }
             text
         }
+    }
+
+    /// Everything in the last reading that could be pressed, with the question it
+    /// answers if it is one of several answers.
+    pub fn pressables(&self) -> Vec<(Control, Option<String>)> {
+        let all = self
+            .controls
+            .iter()
+            .filter(|(_, c)| c.visible && c.kind != "group" && !c.name.trim().is_empty());
+        let few = self.controls.len() < 400;
+        let question = |id: u32, c: &Control| {
+            let answer = few && matches!(c.kind, "radio" | "checkbox" | "button");
+            let name = if answer { self.lasting_name(id) } else { None };
+            name.filter(|n| *n != c.name)
+        };
+        all.map(|(id, c)| (c.clone(), question(*id, c))).collect()
     }
 
     /// Choices inside a named group, for "answer this question with Yes".
@@ -1469,6 +1597,14 @@ fn read(element: &IUIAutomationElement) -> Option<Control> {
     }
     let password = flag(element, UIA_IsPasswordPropertyId);
     let has_value = flag(element, UIA_IsValuePatternAvailablePropertyId);
+    // The page of a text editor calls itself a document, as web pages do.
+    let page = kind == "document"
+        && has_value
+        && !flag(element, UIA_ValueIsReadOnlyPropertyId)
+        && host(&string(element, UIA_ValueValuePropertyId)).is_none();
+    if page {
+        kind = "edit";
+    }
     Some(Control {
         kind,
         name: string(element, UIA_NamePropertyId),
@@ -1486,7 +1622,7 @@ fn read(element: &IUIAutomationElement) -> Option<Control> {
         password,
         required: aria("required"),
         invalid: aria("invalid"),
-        multiline: aria("multiline"),
+        multiline: aria("multiline") || page,
         closed_list: aria_text.contains("haspopup=menu") && aria_text.contains("setsize="),
         on: if selectable {
             Some(flag(element, UIA_SelectionItemIsSelectedPropertyId))
@@ -1519,6 +1655,69 @@ mod tests {
         assert_eq!(out.lines().count() + count(kept), lines.len());
         // With room for all, nothing changes.
         assert_eq!(count(within(&lines, 100_000).1), 0);
+    }
+
+    #[test]
+    fn whatever_the_screen_says_it_can_be_told() {
+        crate::chance::often(3000, |c| {
+            let text = c.text(12);
+            let most = c.below(20);
+            let clipped = clip(&text, most);
+            assert!(clipped.chars().count() <= most + 1, "{text:?} {most}");
+            assert_eq!(squash(&squash(&text)), squash(&text), "{text:?}");
+            assert!(text.trim().ends_with(tail(&text)), "{text:?}");
+            if let Some(host) = host(&text) {
+                assert!(!host.is_empty() && !host.contains('/'), "{text:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn what_changed_is_enough_to_know_the_whole() {
+        crate::chance::often(2000, |c| {
+            let some = |c: &mut crate::chance::Chance| -> HashMap<u32, String> {
+                let ids = (0..c.below(30)).map(|_| 1 + c.below(40) as u32).collect::<HashSet<_>>();
+                ids.into_iter().map(|id| (id, format!("v{}", c.below(4)))).collect()
+            };
+            let (before, now) = (some(c), some(c));
+            let told = Told { window: 1, controls: before.clone(), texts: HashSet::new() };
+            let mut ids: Vec<u32> = now.keys().copied().collect();
+            ids.sort();
+            let lines = ids.into_iter().map(Line::Control).collect();
+            let reading = Reading { window: 1, address: String::new(), lines };
+            // Do as a reader would, and end up with the same screen.
+            let mut known = before;
+            for line in changes(&told, &reading, &now).lines() {
+                if let Some(gone) = line.strip_prefix("gone: ") {
+                    for range in gone.split(' ') {
+                        let (from, to) = range.split_once('-').unwrap_or((range, range));
+                        for id in from.parse::<u32>().unwrap()..=to.parse().unwrap() {
+                            assert!(known.remove(&id).is_some(), "{id} was not there");
+                        }
+                    }
+                } else if let Some((id, value)) = line.get(3..).and_then(|l| l.split_once("] ")) {
+                    known.insert(id.parse().unwrap(), value.to_string());
+                }
+            }
+            assert_eq!(known, now);
+        });
+    }
+
+    #[test]
+    fn a_view_never_outgrows_its_room_and_sight_comes_first() {
+        crate::chance::often(1500, |c| {
+            let lines: Vec<(bool, String)> = (0..c.below(60))
+                .map(|_| (c.below(2) == 0, format!("{}\n", c.text(6).replace(['\n', '\r'], " "))))
+                .collect();
+            let most = c.below(400);
+            let (out, kept) = within(&lines, most);
+            assert!(out.len() <= most);
+            // Nothing out of sight is told while something in sight that is no
+            // longer was left out.
+            let least_out = lines.iter().zip(&kept).filter(|(l, k)| l.0 && !**k).map(|(l, _)| l.1.len()).min();
+            let unseen: usize = lines.iter().zip(&kept).filter(|(l, k)| !l.0 && **k).map(|(l, _)| l.1.len()).sum();
+            assert!(least_out.is_none_or(|l| l > unseen || unseen == 0 || l > most - (out.len() - unseen)));
+        });
     }
 
     #[test]

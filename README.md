@@ -24,12 +24,18 @@ mach9                                   # prompt
 mach9 "open calc and work out 47 * 89"  # one task, then exit
 mach9 --each jobs.txt "Apply for {}"    # once per line, each with a fresh start
 mach9 --repeat 20 "Do the next job in the list"
+mach9 --listen                          # press Ctrl+Alt+9 and talk
+mach9 watch "weekly report"             # show it something, once, by hand
+mach9 --like "weekly report" "for March, 1240 units"
 mach9 remember "My resume is D:\me\resume.pdf"
 ```
 
 | Option | Effect |
 | --- | --- |
 | `--each <file>` | Do the task once per line of a file. `{}` stands for the line |
+| `--one-by-one` | In a list of addresses, do not open and plan the next page early |
+| `--listen` | Talk to it. See below |
+| `--like <name>` | Go by what you showed it under that name. Works with lists too |
 | `--repeat <n>` | Do the task again and again, until nothing is left or `n` times |
 | `--fast` | Claude Haiku 5.5 instead of Claude Sonnet 5.6. Quicker turns, but it needs more of them: slower on forms |
 | `--model <id>` | Any model the CLI accepts |
@@ -61,9 +67,42 @@ opened and read before Claude is asked anything. And once one application has go
 through on a site, the names of its fields and buttons are kept as a path, so the
 next one there can usually be done in a single turn.
 
+**It thinks ahead.** While one application is being filled in, the next page is
+already open in a window of its own, and Claude is planning it. Only one of them can
+touch the mouse and keyboard at a time. Each window closes when its item is done, so
+the ones left open at the end are the ones that need you.
+
 Pages open in your usual browser. To use another, or a profile kept for this,
 put the program and its arguments in `~/.mach9/browser.txt`, one per line, with
 `{}` where the address goes.
+
+## Talk to it
+
+`mach9 --listen`, then press **Ctrl+Alt+9** and speak. Your words appear at the top
+of the screen as you say them.
+
+- It starts at your first pause, and what you say next is added to the task.
+- Nothing is sent, deleted or bought while you are still talking, or until Claude
+  has read the last thing you said. "...and send it. Actually, no" does not send.
+- Say **"stop"** and it stops.
+- The microphone is open from the hotkey until 8 seconds after you and it are done.
+
+Speech is recognized on your PC by the recognizer that comes with Windows, so no
+sound leaves it. That recognizer is old and mishears more than modern ones; Claude
+usually sees through it. If it struggles with your voice, `--voice` uses Windows voice
+typing instead, which is better but sends audio to Microsoft.
+
+You can also just type more while it works (with `--stay`, to keep the terminal up).
+
+## Show it
+
+`mach9 watch <name>`, do the thing once, press **Ctrl+Alt+9**. It writes down what you
+pressed and what you put into fields, by name, in `~/.mach9/shown/<name>.txt`. Read
+that and change what you like. Then `--like <name>` does it again with other details.
+It still asks before anything final.
+
+What you type into fields while it watches is kept in that file, and goes to Claude
+when you use it. Password fields are never read.
 
 ## What it remembers
 
@@ -74,6 +113,7 @@ Plain text in `~/.mach9`, yours to read and edit:
 | `*.md` | What you want it to know: `rules.md` from `remember`, and any file you add, such as your details |
 | `allowed.txt` | What you chose "Always allow this" for: one act, on one site or in one app |
 | `paths/` | The way through each site that worked: names of fields and buttons, and what drop-downs offer. Never your answers. Delete a file to forget it |
+| `shown/` | What you showed it with `watch`, values included |
 | `browser.txt` | Optional: which browser to open pages with |
 | `runs.tsv` | Time, turns and tokens of every run |
 
@@ -82,7 +122,8 @@ is sent to Claude with every task.
 
 ## Controls
 
-- **Ctrl+Alt+9** brings Mach Nine up from any app.
+- **Ctrl+Alt+9** brings Mach Nine up from any app, or with `--listen` opens the
+  microphone.
 - While it works, **move or click the mouse**, press **Esc twice**, or press
   **Ctrl+Alt+9** to stop it. Your input always wins.
 - The conversation carries on after a stop, so type the correction.
@@ -141,20 +182,26 @@ are not a sandbox.
 | | Skydive | Mach Nine |
 | --- | --- | --- |
 | Operate any app by mouse and keyboard | Yes | Yes |
-| Type or talk | Built-in voice | Typing, or Windows voice typing |
+| Type or talk | Built-in voice | Both. Its hearing is weaker; it does not talk back |
 | Summon and stop by hotkey | Yes | Yes |
 | Your input overrides it | Yes | Yes |
 | Pauses before risky actions | Yes | Yes, waits for your OK |
 | Draws on screen to show you | Shapes and text | A circle with a caption |
 | Cursor speed, faster tier | Yes | `--mouse-ms`, `--fast` |
 | Sees the screen | Live video | Snapshots between steps |
-| Starts while you are still talking | Yes | No |
+| Starts while you are still talking | Yes | Yes, at your first pause |
+| Learns by watching you | Not compared | `watch`, then `--like` |
+| Works through a list | Not compared | Yes, planning the next while doing this one |
 | Reaction time | Near real time | Seconds per model turn |
 | Platforms | macOS, Windows | Windows |
 
 ## Limits
 
 - It cannot control windows running as administrator.
+- `--listen` has been tested with synthetic speech and scripted timing, not yet with a
+  real microphone.
+- Thinking ahead needs Edge, Chrome, Brave, Vivaldi or Firefox; it has been tested in
+  Edge. With any other browser, lists go one item at a time.
 - It looks at one monitor at a time: the one with the active window.
 
 ## How it fits together
@@ -164,7 +211,10 @@ MCP server with two tools, `see` and `act`.
 
 | File | Holds |
 | --- | --- |
-| `src/front.rs` | The prompt, the CLI process, hotkey and stop controls |
+| `src/front.rs` | The prompt, the CLI process, hotkey, talking and stopping |
+| `src/front/rounds.rs` | Lists and repeats, two rounds abreast |
+| `src/ears.rs` | Speech, recognized on this PC |
+| `src/watch.rs` | Writing down what you show it |
 | `src/mcp.rs` | `see`, `act` and the confirmations |
 | `src/ui.rs` | Reading a window, telling what changed, aiming |
 | `src/form.rs` | Filling each kind of field and reading it back |

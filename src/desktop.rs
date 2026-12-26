@@ -1,6 +1,8 @@
 //! The Windows desktop: pixels, input and windows.
 
-use std::sync::OnceLock;
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -10,9 +12,13 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+};
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    CreateMutexW, GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{
@@ -77,7 +83,7 @@ pub fn view_size(rect: RECT) -> (i32, i32) {
 
 /// Copies a screen rectangle, scaled to `w`×`h`, as top-down BGRA.
 pub fn grab(rect: RECT, w: i32, h: i32) -> Vec<u8> {
-    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut pixels = vec![0u8; (w.max(0) * h.max(0) * 4) as usize];
     unsafe {
         let screen = GetDC(None);
         let memory = CreateCompatibleDC(Some(screen));
@@ -129,6 +135,10 @@ pub fn grab(rect: RECT, w: i32, h: i32) -> Vec<u8> {
 /// A JPEG of the monitor, held in memory and never written to disk.
 pub fn screenshot(rect: RECT) -> Vec<u8> {
     let (w, h) = view_size(rect);
+    // With no monitor there is no picture, rather than an empty one.
+    if w < 1 || h < 1 {
+        return Vec::new();
+    }
     let mut jpeg = Vec::new();
     let _ = jpeg_encoder::Encoder::new(&mut jpeg, 70).encode(
         &grab(rect, w, h),
@@ -198,32 +208,6 @@ pub fn activate(window: HWND) {
     }
 }
 
-pub fn focus(query: &str) -> Result<(), String> {
-    let query = query.to_lowercase();
-    // A name that was spoken comes without its punctuation.
-    let plain = |s: &str| {
-        let words = s.split(|c: char| !c.is_alphanumeric());
-        words
-            .filter(|w| !w.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let all = windows();
-    let exact = |t: &str| !query.is_empty() && t.to_lowercase().contains(&query);
-    let close = |t: &str| {
-        let query = plain(&query);
-        !query.is_empty() && plain(&t.to_lowercase()).contains(&query)
-    };
-    let (window, _) = all
-        .iter()
-        .find(|(_, t)| exact(t))
-        .or_else(|| all.iter().find(|(_, t)| close(t)))
-        .ok_or_else(|| format!("no window title contains {query:?}"))?;
-    let window = *window;
-    activate(window);
-    Ok(())
-}
-
 /// Launches an app, file or address the way the Run box would, then waits for it.
 pub fn open(target: &str) -> Result<(), String> {
     let target = in_its_own_app(target);
@@ -232,6 +216,7 @@ pub fn open(target: &str) -> Result<(), String> {
         (window, title(window))
     };
     let before = look();
+    let there_already: Vec<isize> = windows().iter().map(|(w, _)| w.0 as isize).collect();
     // If the Claude app is in front already, its window need not change at all.
     let there = target.starts_with("claude:") && program(before.0).eq_ignore_ascii_case("claude");
     let most = Duration::from_millis(if there { 700 } else { 4000 });
@@ -265,6 +250,14 @@ pub fn open(target: &str) -> Result<(), String> {
     }
     let start = Instant::now();
     while look() == before && start.elapsed() < most {
+        // Windows may keep a new window behind the one in use.
+        let behind = |w: &HWND| *w != before.0 && !there_already.contains(&(w.0 as isize));
+        if start.elapsed() > Duration::from_millis(500)
+            && let Some(new) = windows().into_iter().map(|(w, _)| w).find(behind)
+        {
+            bring(new);
+            break;
+        }
         sleep(Duration::from_millis(30));
     }
     Ok(())
@@ -374,6 +367,14 @@ pub fn bring(window: HWND) -> bool {
     false
 }
 
+/// Presses the default button of a dialog, whatever has the focus.
+pub fn accept(dialog: HWND) {
+    const OK: usize = 1;
+    unsafe {
+        let _ = PostMessageW(Some(dialog), WM_COMMAND, WPARAM(OK), LPARAM(0));
+    }
+}
+
 /// Closes a window and sees it off: one that is on its way out answers nothing.
 pub fn close(window: HWND) {
     let start = Instant::now();
@@ -413,23 +414,124 @@ fn handles_links(scheme: &str) -> bool {
 
 /// File name of the program that owns a window, without `.exe`.
 pub fn program(window: HWND) -> String {
+    let id = process(window);
+    let name = program_of(id);
+    if name != "applicationframehost" {
+        return name;
+    }
+    // Calculator, Settings and their like all live in the same frame. Which one
+    // it is, the window inside knows.
+    unsafe extern "system" fn each(window: HWND, found: LPARAM) -> BOOL {
+        let (frame, inside) = unsafe { &mut *(found.0 as *mut (u32, u32)) };
+        let owner = process(window);
+        if owner != *frame && class(window) == "Windows.UI.Core.CoreWindow" {
+            *inside = owner;
+        }
+        BOOL::from(*inside == 0)
+    }
+    let mut found = (id, 0u32);
     unsafe {
-        let mut id = 0;
+        let _ = EnumChildWindows(Some(window), Some(each), LPARAM(&raw mut found as isize));
+    }
+    if found.1 == 0 { name } else { program_of(found.1) }
+}
+
+pub fn process(window: HWND) -> u32 {
+    let mut id = 0;
+    unsafe {
         GetWindowThreadProcessId(window, Some(&mut id));
+    }
+    id
+}
+
+fn program_of(id: u32) -> String {
+    unsafe {
         let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) else {
             return "unknown".into();
         };
         let mut buffer = [0u16; 512];
         let mut length = buffer.len() as u32;
         let path = PWSTR(buffer.as_mut_ptr());
-        let _ = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path, &mut length);
+        let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path, &mut length);
         let _ = CloseHandle(process);
+        if named.is_err() {
+            return "unknown".into();
+        }
         let path = String::from_utf16_lossy(&buffer[..length as usize]).to_lowercase();
         path.rsplit('\\')
             .next()
             .unwrap_or("")
             .trim_end_matches(".exe")
             .to_string()
+    }
+}
+
+/// Whether a window belongs to a program with more rights than ours. Windows
+/// drops input sent to it, and tells nobody.
+pub fn out_of_reach(window: HWND) -> bool {
+    let elevated = |process| unsafe {
+        let mut token = Default::default();
+        // Not even allowed to ask: that is an answer.
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token).is_err() {
+            return true;
+        }
+        let mut answer = TOKEN_ELEVATION::default();
+        let mut length = 0;
+        let size = size_of::<TOKEN_ELEVATION>() as u32;
+        let into = Some((&raw mut answer).cast());
+        let asked = GetTokenInformation(token, TokenElevation, into, size, &mut length);
+        let _ = CloseHandle(token);
+        asked.is_ok() && answer.TokenIsElevated != 0
+    };
+    static WE_ARE: OnceLock<bool> = OnceLock::new();
+    if *WE_ARE.get_or_init(|| elevated(unsafe { GetCurrentProcess() })) {
+        return false;
+    }
+    let id = process(window);
+    let asked = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) };
+    asked.is_ok_and(|process| {
+        let higher = elevated(process);
+        let _ = unsafe { CloseHandle(process) };
+        higher
+    })
+}
+
+/// Whether two windows belong together, as a dialog and its owner do.
+pub fn related(a: HWND, b: HWND) -> bool {
+    unsafe { GetAncestor(a, GA_ROOTOWNER) == GetAncestor(b, GA_ROOTOWNER) }
+}
+
+/// Whether a window is there to be worked in.
+pub fn is_up(window: HWND) -> bool {
+    unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() }
+}
+
+/// A tool server without a front end has nobody to stop it, and a watcher
+/// without one holds on to the hotkey. `MACH9_PARENT` is a process id.
+pub fn live_no_longer_than_parent() {
+    let parent = std::env::var("MACH9_PARENT").ok();
+    let Some(id) = parent.and_then(|id| id.parse::<u32>().ok()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        unsafe {
+            if let Ok(parent) = OpenProcess(PROCESS_SYNCHRONIZE, false, id) {
+                WaitForSingleObject(parent, INFINITE);
+            }
+        }
+        crate::trace::event("orphaned", serde_json::json!({"parent": id}));
+        std::process::exit(3);
+    });
+}
+
+pub fn is_running(id: u32) -> bool {
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, id) else {
+            return false;
+        };
+        let waiting = WaitForSingleObject(process, 0) != windows::Win32::Foundation::WAIT_OBJECT_0;
+        let _ = CloseHandle(process);
+        waiting
     }
 }
 
@@ -476,9 +578,48 @@ pub fn take_the_wheel() -> bool {
 
 // ---------------------------------------------------------------- input
 
+thread_local! {
+    static LOST: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The turn that input is being sent for: a file and what it must say.
+static TURN: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+
+pub fn act_for(turn: Option<(PathBuf, String)>) {
+    *TURN.lock().unwrap_or_else(|e| e.into_inner()) = turn;
+}
+
+/// Whether the user has stopped us, however deep in some step we are.
+fn stopped() -> bool {
+    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let turn = turn.as_ref();
+    turn.is_some_and(|(file, says)| std::fs::read_to_string(file).ok().as_ref() != Some(says))
+}
+
+/// Whether Windows has refused input since this was last asked, as it does
+/// while the PC is locked or a prompt for an administrator is up.
+pub fn input_was_refused() -> bool {
+    LOST.replace(false)
+}
+
 fn send(inputs: &[INPUT]) {
-    unsafe {
-        SendInput(inputs, size_of::<INPUT>() as i32);
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    if (sent as usize) < inputs.len() {
+        LOST.set(true);
+    }
+}
+
+/// Lets go of keys that are held down, by the user or by anything else: with
+/// Ctrl down, words are commands.
+fn free_hands() {
+    let held = [
+        VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN,
+    ];
+    for key in held {
+        if unsafe { GetAsyncKeyState(key.0 as i32) } < 0 {
+            crate::trace::event("let go", serde_json::json!({"key": key.0}));
+            send(&[keyboard(key, 0, KEYEVENTF_KEYUP)]);
+        }
     }
 }
 
@@ -548,6 +689,10 @@ pub fn move_to(x: i32, y: i32, glide: Duration) {
         sleep(Duration::from_millis(8));
     }
     place(x, y);
+    if frames > 1 {
+        // Arrive, then press, as a hand does.
+        sleep(Duration::from_millis(80));
+    }
 }
 
 pub fn click(right: bool, times: u32) {
@@ -576,20 +721,45 @@ pub fn scroll(notches: i32) {
     send(&[mouse(MOUSEEVENTF_WHEEL, 0, 0, notches * 120)]);
 }
 
-/// Types text as Unicode, so keyboard layout does not matter.
-/// `keep_going` is checked often enough that a long text can be interrupted.
-pub fn type_text(text: &str, keep_going: impl Fn() -> bool) {
-    for (i, unit) in text.replace('\r', "").encode_utf16().enumerate() {
+/// Windows of the Start menu hand typing on to one another.
+fn is_start(window: HWND) -> bool {
+    matches!(
+        program(window).as_str(),
+        "searchhost" | "searchapp" | "startmenuexperiencehost"
+    )
+}
+
+/// The same text with one kind of line end.
+pub fn one_line_end(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Types text as Unicode, so keyboard layout does not matter. Stops when told
+/// to, and when another window comes to the front: the rest is not meant for it.
+pub fn type_text(text: &str) -> Result<(), String> {
+    let text = one_line_end(text);
+    let front = unsafe { GetForegroundWindow() };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    free_hands();
+    for (i, &unit) in units.iter().enumerate() {
         if i % 16 == 0 {
-            if !keep_going() {
-                return;
+            if stopped() {
+                return Err(TAKEN_OVER.into());
+            }
+            let now = unsafe { GetForegroundWindow() };
+            if now != front && !(is_start(now) && is_start(front)) {
+                return Err(format!(
+                    "{} came to the front after {i} of {} characters, so the rest was not typed",
+                    program(now),
+                    units.len()
+                ));
             }
             sleep(Duration::from_millis(4));
         }
         let key = match unit {
             // Shift+Enter: a new line that never sends or submits anything.
             10 => {
-                let _ = press("shift+enter");
+                press("shift+enter")?;
                 continue;
             }
             9 => Some(VK_TAB),
@@ -606,59 +776,109 @@ pub fn type_text(text: &str, keep_going: impl Fn() -> bool) {
             ]),
         }
     }
+    Ok(())
 }
 
-fn parse_key(name: &str) -> Option<VIRTUAL_KEY> {
-    Some(match name {
+pub const TAKEN_OVER: &str = "the user took over. Stop now and say where you got to.";
+
+/// A key by name, and whether it takes Shift to type it.
+fn parse_key(name: &str) -> Option<(VIRTUAL_KEY, bool)> {
+    let key = match name {
         "ctrl" | "control" => VK_CONTROL,
         "shift" => VK_SHIFT,
         "alt" => VK_MENU,
-        "win" | "cmd" | "super" | "meta" => VK_LWIN,
+        "win" | "cmd" | "super" | "meta" | "windows" => VK_LWIN,
         "enter" | "return" => VK_RETURN,
         "tab" => VK_TAB,
         "esc" | "escape" => VK_ESCAPE,
-        "space" => VK_SPACE,
+        "space" | "spacebar" => VK_SPACE,
         "backspace" => VK_BACK,
         "delete" | "del" => VK_DELETE,
-        "insert" => VK_INSERT,
+        "insert" | "ins" => VK_INSERT,
         "home" => VK_HOME,
         "end" => VK_END,
-        "pageup" | "pgup" => VK_PRIOR,
-        "pagedown" | "pgdn" => VK_NEXT,
-        "up" => VK_UP,
-        "down" => VK_DOWN,
-        "left" => VK_LEFT,
-        "right" => VK_RIGHT,
+        "pageup" | "pgup" | "page_up" => VK_PRIOR,
+        "pagedown" | "pgdn" | "page_down" => VK_NEXT,
+        "up" | "arrowup" => VK_UP,
+        "down" | "arrowdown" => VK_DOWN,
+        "left" | "arrowleft" => VK_LEFT,
+        "right" | "arrowright" => VK_RIGHT,
         "plus" => VK_OEM_PLUS,
         "minus" => VK_OEM_MINUS,
+        "menu" | "apps" => VK_APPS,
+        "printscreen" | "prtsc" => VK_SNAPSHOT,
         _ => {
             if let Some(n) = name.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()) {
-                return (1..=24).contains(&n).then(|| VIRTUAL_KEY(VK_F1.0 + n - 1));
+                let there = (1..=24).contains(&n);
+                return there.then(|| (VIRTUAL_KEY(VK_F1.0 + n - 1), false));
             }
             let mut chars = name.chars();
             let (c, None) = (chars.next()?, chars.next()) else {
                 return None;
             };
-            let code = unsafe { VkKeyScanW(c as u16) };
+            let code = unsafe { VkKeyScanW(u16::try_from(c as u32).ok()?) };
             if code == -1 {
                 return None;
             }
-            VIRTUAL_KEY(code as u16 & 0xff)
+            return Some((VIRTUAL_KEY(code as u16 & 0xff), code as u16 & 0x100 != 0));
         }
-    })
+    };
+    Some((key, false))
 }
 
-/// Presses a combination such as `ctrl+shift+t`.
+/// The names in `ctrl+shift+t`, or in several combinations one after another,
+/// as in `ctrl+k ctrl+s`.
+pub fn chords(combo: &str) -> Vec<Vec<String>> {
+    let mut tidy = combo.trim().to_lowercase();
+    while tidy.contains(" +") || tidy.contains("+ ") {
+        tidy = tidy.replace(" +", "+").replace("+ ", "+");
+    }
+    let one = |chord: &str| {
+        // The plus key itself: `ctrl++`, or a bare `+`.
+        let (chord, plus) = match chord.strip_suffix('+') {
+            Some(rest) if rest.is_empty() || rest.ends_with('+') => (rest, true),
+            _ => (chord, false),
+        };
+        let mut keys: Vec<String> = Vec::new();
+        if !chord.is_empty() {
+            let chord = if plus { &chord[..chord.len() - 1] } else { chord };
+            keys.extend(chord.split('+').map(String::from));
+        }
+        if plus {
+            keys.push("plus".into());
+        }
+        keys
+    };
+    tidy.split_whitespace().map(one).collect()
+}
+
+fn keys_of(chord: &[String], combo: &str) -> Result<Vec<VIRTUAL_KEY>, String> {
+    let mut keys = Vec::new();
+    for name in chord {
+        let found = parse_key(name).ok_or_else(|| format!("unknown key {name:?} in {combo:?}"))?;
+        if found.1 && !keys.contains(&VK_SHIFT) {
+            keys.push(VK_SHIFT);
+        }
+        keys.push(found.0);
+    }
+    Ok(keys)
+}
+
+/// Presses a combination such as `ctrl+shift+t`, or several in turn.
 pub fn press(combo: &str) -> Result<(), String> {
-    let keys = combo
-        .to_lowercase()
-        .split('+')
-        .map(|k| parse_key(k.trim()).ok_or_else(|| format!("unknown key {k:?} in {combo:?}")))
-        .collect::<Result<Vec<_>, _>>()?;
+    let chords = chords(combo);
+    if chords.is_empty() {
+        return Err("there is no key in that".into());
+    }
+    // All of them have to make sense before the first is pressed.
+    let chords: Vec<Vec<VIRTUAL_KEY>> = chords
+        .iter()
+        .map(|c| keys_of(c, combo))
+        .collect::<Result<_, _>>()?;
     let flags = |key: VIRTUAL_KEY| {
         let extended = [
             VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_INSERT,
-            VK_DELETE, VK_LWIN,
+            VK_DELETE, VK_LWIN, VK_APPS, VK_SNAPSHOT,
         ];
         if extended.contains(&key) {
             KEYEVENTF_EXTENDEDKEY
@@ -666,18 +886,85 @@ pub fn press(combo: &str) -> Result<(), String> {
             KEYBD_EVENT_FLAGS(0)
         }
     };
-    let down = keys.iter().map(|&k| keyboard(k, 0, flags(k)));
-    let up = keys
-        .iter()
-        .rev()
-        .map(|&k| keyboard(k, 0, flags(k) | KEYEVENTF_KEYUP));
-    send(&down.chain(up).collect::<Vec<_>>());
+    for (i, keys) in chords.iter().enumerate() {
+        if stopped() {
+            return Err(TAKEN_OVER.into());
+        }
+        if i > 0 {
+            sleep(Duration::from_millis(30));
+        }
+        free_hands();
+        let down = keys.iter().map(|&k| keyboard(k, 0, flags(k)));
+        let up = keys.iter().rev();
+        let up = up.map(|&k| keyboard(k, 0, flags(k) | KEYEVENTF_KEYUP));
+        send(&down.chain(up).collect::<Vec<_>>());
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combinations_are_read_the_ways_people_write_them() {
+        let read = |c: &str| {
+            let all = chords(c).iter().map(|k| k.join(",")).collect::<Vec<_>>();
+            all.join(" / ")
+        };
+        for (combo, keys) in [
+            ("ctrl+s", "ctrl,s"),
+            ("Ctrl + Shift + T", "ctrl,shift,t"),
+            ("ctrl+k ctrl+s", "ctrl,k / ctrl,s"),
+            ("ctrl++", "ctrl,plus"),
+            ("+", "plus"),
+            ("tab tab enter", "tab / tab / enter"),
+            ("  ", ""),
+        ] {
+            assert_eq!(read(combo), keys, "{combo:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_takes_shift_gets_it_and_nonsense_gets_nothing() {
+        let keys = |c: &str| keys_of(&chords(c)[0], c);
+        assert_eq!(keys("ctrl+a").unwrap(), [VK_CONTROL, VIRTUAL_KEY(b'A' as u16)]);
+        let digit_free = keys("ctrl+?").unwrap();
+        assert!(digit_free.len() == 3 && digit_free[1] == VK_SHIFT, "{digit_free:?}");
+        // Asked for already, it is not pressed twice.
+        assert_eq!(keys("shift+?").unwrap().len(), 2);
+        for wrong in ["ctrl+foo", "f25", "f0", "hyper+x", "ctrl+\u{1f600}", "ctrl++s", "+s"] {
+            assert!(keys(wrong).is_err(), "{wrong}");
+        }
+        assert!(press("").is_err() && press("ctrl+nothing").is_err());
+    }
+
+    #[test]
+    fn no_combination_can_break_it() {
+        crate::chance::often(4000, |c| {
+            let combo = c.text(5);
+            for chord in chords(&combo) {
+                assert!(!chord.is_empty(), "{combo:?}");
+                let _ = keys_of(&chord, &combo);
+            }
+        });
+    }
+
+    #[test]
+    fn no_monitor_means_no_picture() {
+        let none = RECT::default();
+        assert_eq!(view_size(none), (0, 0));
+        assert!(screenshot(none).is_empty() && grab(none, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn a_parent_that_is_gone_is_known_to_be() {
+        assert!(is_running(std::process::id()));
+        let mut brief = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        let id = brief.id();
+        brief.wait().unwrap();
+        assert!(!is_running(id));
+    }
 
     #[test]
     fn only_claudes_own_links_move_to_its_app() {

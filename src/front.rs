@@ -51,6 +51,7 @@ Be fast by making each act call do as much as you can foresee: fill every field 
 - `fill` sets fields directly, whether or not they are on screen, and checks each one. Trust it; do not check again.
 - `act` waits for the page to be ready and tells you what changed. What it does not mention has not changed, so do not call `see` after it.
 - For anything slow, such as another program finishing its work, use one `wait` with a long `ms`. Never poll.
+- `focus` goes straight to any window or tab by its title, in whatever program. `read` tells you what is in front at that point, so one act can go through several: focus, read, focus, read. Never look for a tab by hand.
 - Prefer `open`, `focus` and keyboard shortcuts to hunting through menus. Ask for an image only when words are not enough.
 
 Be exact. Use the user's details as given. If something required is missing or you are not sure what the user would want, ask instead of guessing. If a step fails, read why before trying again. Never repeat a step that may already have sent or submitted something.
@@ -152,6 +153,8 @@ enum Event {
     Deaf(Option<String>),
     /// While listening, ten times a second.
     Tick,
+    /// Time to see whether Claude is still there.
+    Minute,
     /// This process's page has a window of its own, set in its place.
     Placed(u32, isize),
     /// The page for this process's round is open; here is what it shows.
@@ -279,7 +282,8 @@ impl Pilot {
         let ask =
             std::env::var("MACH9_ASK_SECONDS").unwrap_or(if looping { "120" } else { "0" }.into());
         let mut env = json!({"MACH9_DIR": state, "MACH9_HOME": home::dir(),
-            "MACH9_MOUSE_MS": options.mouse_ms.to_string(), "MACH9_ASK_SECONDS": ask});
+            "MACH9_MOUSE_MS": options.mouse_ms.to_string(), "MACH9_ASK_SECONDS": ask,
+            "MACH9_PARENT": std::process::id().to_string()});
         if let Ok(trace) = std::env::var("MACH9_TRACE") {
             env["MACH9_TRACE"] = trace.into();
         }
@@ -330,14 +334,25 @@ impl Pilot {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
+        crate::trace::event("hired", json!({"pilot": number, "process": child.id()}));
         let input = child.stdin.take().expect("stdin is piped");
         let output = child.stdout.take().expect("stdout is piped");
         thread::spawn(move || {
-            for line in BufReader::new(output).lines().map_while(Result::ok) {
-                if let Ok(value) = serde_json::from_str(&line) {
-                    let _ = events.send(Event::Claude(number, value));
+            for line in BufReader::new(output).split(b'\n').map_while(Result::ok) {
+                match serde_json::from_slice::<Value>(&line) {
+                    Ok(value) => {
+                        let kind = value["type"].as_str().unwrap_or("?");
+                        crate::trace::event("claude", json!({"pilot": number, "says": kind,
+                            "sort": value["subtype"], "bytes": line.len()}));
+                        let _ = events.send(Event::Claude(number, value));
+                    }
+                    Err(_) if line.trim_ascii().is_empty() => {}
+                    Err(_) => {
+                        crate::trace::event("not json", json!({"pilot": number, "bytes": line.len()}));
+                    }
                 }
             }
+            crate::trace::event("claude gone", json!({"pilot": number}));
             let _ = events.send(Event::ClaudeGone(number));
         });
         Ok(Pilot {
@@ -449,6 +464,8 @@ struct Session {
     busy: Option<Instant>,
     banner: Option<overlay::Overlay>,
     turns: u32,
+    /// Tasks this process has seen through.
+    finished: u32,
     /// How often the user has added to this task while it was under way.
     added: u32,
     /// The same since this process started, which is how the tool server counts.
@@ -465,11 +482,36 @@ struct Session {
     /// The last task ended before Claude had its closing word, which is still
     /// to come and means nothing.
     unwinding: bool,
+    /// When Claude was last heard from, or given something to do.
+    heard_from: Instant,
+    /// Whether the user has been told that it is taking long.
+    told_silent: bool,
     /// Tokens of each model turn, by message.
     spent: std::collections::HashMap<String, u64>,
 }
 
+/// How long Claude may say nothing, with no step of its own under way. Its
+/// longest thoughts at low effort take a fraction of this.
+fn silence_limit() -> Duration {
+    let given = std::env::var("MACH9_SILENCE_MS").ok();
+    let given = given.and_then(|ms| ms.parse().ok()).unwrap_or(180_000);
+    Duration::from_millis(given)
+}
+
 impl Session {
+    /// Whether Claude has been silent for too long, as when the network is gone.
+    fn is_lost(&mut self) -> bool {
+        let state = &self.pilot.state;
+        let waiting = self.busy.is_some()
+            && self.held.is_none()
+            && !state.join("working").exists()
+            && !state.join("hold").exists();
+        if !waiting {
+            self.heard_from = Instant::now();
+        }
+        self.heard_from.elapsed() > silence_limit()
+    }
+
     fn hire(&mut self) -> std::io::Result<Pilot> {
         self.started += 1;
         Pilot::start(&self.options, self.started, self.events.clone())
@@ -503,11 +545,23 @@ impl Session {
         }
     }
 
+    /// Another Claude for one that is gone.
+    fn start_over(&mut self) -> std::io::Result<()> {
+        self.fresh_desk(false)?;
+        self.total_added = 0;
+        self.held = None;
+        self.unwinding = false;
+        self.finished = 0;
+        Ok(())
+    }
+
     /// Hands on: from here the clock runs and the user's own input means stop.
     fn set_off(&mut self) {
         self.clear_the_desk();
         self.restore_after = true;
         self.busy = Some(Instant::now());
+        self.heard_from = Instant::now();
+        crate::trace::event("set off", json!({"turn": self.turns, "pilot": self.pilot.number}));
         self.answer.clear();
         self.spent.clear();
         self.banner = Some(overlay::banner(
@@ -688,6 +742,7 @@ impl Session {
             "Stopped · Ctrl+Alt+9 to continue",
             Some(Duration::from_secs(3)),
         ));
+        crate::trace::event("stopped", json!({"how": how.why()}));
         println!("  ■ stopped: {}", how.why());
     }
 
@@ -704,6 +759,7 @@ impl Session {
             return true;
         };
         let undisturbed = DRIVING.swap(false, SeqCst);
+        self.finished += u32::from(result.is_none_or(|r| r["is_error"] != true));
         if undisturbed {
             self.banner = None;
         }
@@ -721,6 +777,8 @@ impl Session {
         line += &format!(" · {turns} turns · {:.1}k tokens", tokens as f32 / 1000.0);
         line += &format!(" · {:.1}s acting", acting / 1000.0);
         println!("  {line}");
+        crate::trace::event("round over", json!({"undisturbed": undisturbed, "turns": turns,
+            "tokens": tokens, "acting ms": acting, "ms": started.elapsed().as_millis() as u64}));
         let log = home::dir().join("runs.tsv");
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
@@ -803,11 +861,22 @@ impl Session {
                 self.stop_listening();
             }
             Event::Tick => self.tick(),
+            Event::Minute if self.is_lost() => {
+                crate::trace::event("silence", json!({"pilot": self.pilot.number}));
+                if looping {
+                    return Err("Claude has said nothing for too long: giving up on this one".into());
+                }
+                if !std::mem::replace(&mut self.told_silent, true) {
+                    println!("  … nothing from Claude for a while. Is the network up? Esc twice stops it.");
+                }
+            }
             Event::ClaudeGone(number) if number == self.pilot.number => {
                 self.restore();
                 return Err("The Claude CLI exited.".into());
             }
             Event::Claude(number, message) if number == self.pilot.number => {
+                self.heard_from = Instant::now();
+                self.told_silent = false;
                 match message["type"].as_str() {
                     Some("system") if message["subtype"] == "init" => {
                         let tools = message["tools"].as_array();
@@ -945,8 +1014,16 @@ fn converse(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Stri
                 }
             }
             event => {
-                let Some(result) = session.follow(event, false)? else {
-                    continue;
+                let result = match session.follow(event, false) {
+                    Ok(Some(result)) => result,
+                    Ok(None) => continue,
+                    // It has worked before, so another Claude may work again.
+                    Err(error) if !once && input_open && session.finished > 0 => {
+                        eprintln!("  ✗ {error} Starting another; it knows nothing of what was said.");
+                        session.start_over().map_err(|e| e.to_string())?;
+                        json!({"is_error": true})
+                    }
+                    Err(error) => return Err(error),
                 };
                 session.finish(Some(&result));
                 if session.options.listen {
@@ -1011,9 +1088,13 @@ pub fn run(args: Vec<String>) {
     }
     let options = match parse(args) {
         Ok(options) => options,
-        Err(message) => {
+        Err(message) if message == HELP => {
             println!("{message}");
             return;
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(2);
         }
     };
     if unsafe { IsUserAnAdmin() }.as_bool() {
@@ -1025,6 +1106,7 @@ pub fn run(args: Vec<String>) {
         eprintln!("Another Mach Nine is open, and there is only one mouse. Close it first.");
         std::process::exit(1);
     }
+    home::sweep(&std::env::temp_dir());
     let (sender, events) = channel();
     let _ = EVENTS.set(sender.clone());
     let pilot = match Pilot::start(&options, 0, sender.clone()) {
@@ -1049,6 +1131,7 @@ pub fn run(args: Vec<String>) {
         busy: None,
         banner: None,
         turns: 0,
+        finished: 0,
         added: 0,
         total_added: 0,
         ears: None,
@@ -1059,8 +1142,17 @@ pub fn run(args: Vec<String>) {
         held: None,
         unwinding: false,
         spent: Default::default(),
+        heard_from: Instant::now(),
+        told_silent: false,
     };
     watch_input();
+    // Something has to notice when nothing happens.
+    let clock = sender.clone();
+    thread::spawn(move || {
+        while clock.send(Event::Minute).is_ok() {
+            thread::sleep(silence_limit() / 8);
+        }
+    });
     if listen {
         thread::spawn(move || {
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -1074,6 +1166,9 @@ pub fn run(args: Vec<String>) {
     } else {
         converse(&mut session, &events)
     };
+    if code.is_err() && session.minimized {
+        session.restore();
+    }
     drop(session);
     std::process::exit(code.unwrap_or_else(|error| {
         eprintln!("{error}");
@@ -1091,6 +1186,10 @@ mod tests {
 
     #[test]
     fn loops_are_checked_before_anything_runs() {
+        for wrong in ["--each", "--repeat", "--repeat -1 go", "--repeat 5", "--model", "--like",
+            "--like no-such-thing go", "--nonsense go", "--mouse-ms fast go", "--listen go", "--each {}"] {
+            assert!(args(wrong).is_err(), "{wrong}");
+        }
         assert!(args("--each jobs.txt apply").is_err());
         assert!(args("--each jobs.txt").is_err());
         assert!(args("--repeat lots go").is_err());

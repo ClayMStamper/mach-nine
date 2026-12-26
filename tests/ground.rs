@@ -20,13 +20,7 @@ fn at(query: &str, may_submit: bool) -> (Site, Browser, Tools) {
     };
     let mut tools = Tools::start(&allowed);
     let browser = Browser::open(&site.url(&format!("/apply/7?{query}")));
-    let start = Instant::now();
-    while tools.act(json!([{"do": "focus", "text": WINDOW}])).failed {
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "the browser never opened"
-        );
-    }
+    tools.go_to(WINDOW);
     (site, browser, tools)
 }
 
@@ -196,7 +190,7 @@ fn permission_for_one_place_is_not_permission_for_another() {
         "jobs.example.com | click | submit application\nmsedge | click | submit application\n",
     );
     let _browser = Browser::open(&site.url("/apply/7"));
-    while tools.act(json!([{"do": "focus", "text": WINDOW}])).failed {}
+    tools.go_to(WINDOW);
     let fields = first_page(&mut tools);
     tools.act(json!([{"do": "fill", "fields": fields}]));
     press(&mut tools, "Next");
@@ -436,11 +430,12 @@ fn nothing_is_typed_into_a_window_that_jumps_in_front() {
         .parse::<u32>()
         .unwrap();
     // Another program arrives while the pilot waits between two steps.
+    let _desk = Desk::clear(&["title:Calculator"]);
     let _ = std::process::Command::new("cmd")
         .args(["/c", "start", "calculator:"])
         .status();
     std::thread::sleep(Duration::from_secs(2));
-    while tools.act(json!([{"do": "focus", "text": WINDOW}])).failed {}
+    tools.go_to(WINDOW);
     calculator_jumps_in(600);
     let r = tools.act(
         json!([{"do": "click", "el": id}, {"do": "wait", "text": "Display is", "ms": 8000}, {"do": "key", "text": "9"}]),
@@ -623,11 +618,12 @@ fn calculator_jumps_in(after: u64) -> std::thread::JoinHandle<()> {
 #[ignore = "drives the desktop"]
 fn a_program_that_arrives_between_two_turns_gets_no_input() {
     let (_site, _browser, mut tools) = at("", true);
+    let _desk = Desk::clear(&["title:Calculator"]);
     let _ = std::process::Command::new("cmd")
         .args(["/c", "start", "calculator:"])
         .status();
     std::thread::sleep(Duration::from_secs(2));
-    while tools.act(json!([{"do": "focus", "text": WINDOW}])).failed {}
+    tools.go_to(WINDOW);
     for step in [
         json!({"do": "key", "text": "9"}),
         json!({"do": "type", "text": "9"}),
@@ -658,7 +654,7 @@ fn at_modern(query: &str) -> (Site, Browser, Tools) {
     let allowed = format!("127.0.0.1:{} | click | submit application\n", site.port);
     let mut tools = Tools::start(&allowed);
     let browser = Browser::open(&site.url(&format!("/careers/7{query}")));
-    while tools.act(json!([{"do": "focus", "text": JOIN}])).failed {}
+    tools.go_to(JOIN);
     let ready = tools.act(json!([{"do": "wait", "text": "First Name"}]));
     assert!(!ready.failed, "{}", ready.text);
     (site, browser, tools)
@@ -894,8 +890,8 @@ fn a_list_is_read_past_its_edge() {
 /// Shows it an application by hand, with the pilot's own hands standing in for
 /// a person's, and gives back what was written down.
 fn show(tools: &mut Tools) -> String {
-    use std::process::{Command, Stdio};
-    let mut watcher = Command::new(env!("CARGO_BIN_EXE_mach9"))
+    use std::process::Stdio;
+    let mut watcher = mach9()
         .args(["watch", "practice"])
         .env("MACH9_HOME", &tools.home)
         .env("MACH9_WATCH_ALL", "1")
@@ -935,7 +931,11 @@ fn show(tools: &mut Tools) -> String {
 #[test]
 #[ignore = "drives the desktop"]
 fn what_is_shown_by_hand_is_written_down_by_name() {
+    // At the pace of a person, who arrives at a button before pressing it.
+    // The tests run one at a time, and only this one's tools see the setting.
+    unsafe { std::env::set_var("MACH9_MOUSE_MS", "200") };
     let (_site, _browser, mut tools) = at("", true);
+    unsafe { std::env::remove_var("MACH9_MOUSE_MS") };
     first_page(&mut tools);
     let shown = show(&mut tools);
     println!("{shown}");

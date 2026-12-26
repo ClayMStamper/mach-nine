@@ -4,7 +4,7 @@
 //! It does not log keys. It notes what a field held before and after, the
 //! controls that were pressed, and shortcuts. Password fields are never read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -20,7 +20,7 @@ use crate::ui::{self, Control, Ui, clip};
 use crate::{desktop, home, overlay};
 
 enum Deed {
-    Click(POINT, bool),
+    Click(POINT, bool, Instant),
     Key(String),
     Done,
 }
@@ -46,7 +46,7 @@ unsafe extern "system" fn on_mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let right = w.0 as u32 == WM_RBUTTONDOWN;
             if (right || w.0 as u32 == WM_LBUTTONDOWN) && counts(mouse.flags & LLMHF_INJECTED != 0)
             {
-                note(Deed::Click(mouse.pt, right));
+                note(Deed::Click(mouse.pt, right, Instant::now()));
             }
         }
         CallNextHookEx(None, code, w, l)
@@ -98,11 +98,15 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
-fn hook() {
-    thread::spawn(|| unsafe {
+/// Starts watching. Without the hotkey there would be no way to finish.
+fn hook() -> Result<(), String> {
+    let (ready, is_ready) = channel();
+    thread::spawn(move || unsafe {
         let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-        if RegisterHotKey(None, 1, modifiers, '9' as u32).is_err() {
-            eprintln!("Ctrl+Alt+9 is taken by another program; press Ctrl+C to give up instead.");
+        let hotkey = RegisterHotKey(None, 1, modifiers, '9' as u32).is_ok();
+        let _ = ready.send(hotkey);
+        if !hotkey {
+            return;
         }
         let _keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0);
         let _mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0);
@@ -113,6 +117,10 @@ fn hook() {
             }
         }
     });
+    if is_ready.recv() == Ok(true) {
+        return Ok(());
+    }
+    Err("Ctrl+Alt+9 is taken, and it is how you would tell me that you are done. Close the other Mach Nine first".into())
 }
 
 /// A field the user is in, and what it held when they came to it.
@@ -123,6 +131,9 @@ struct Field {
     now: String,
 }
 
+/// What can be pressed, each with the question it answers.
+type Things = Vec<(Control, Option<String>)>;
+
 struct Watcher {
     ui: Ui,
     lines: Vec<String>,
@@ -131,9 +142,16 @@ struct Watcher {
     field: Option<Field>,
     /// What each field held when it was first seen, or last written down.
     held: HashMap<String, String>,
+    /// What could be pressed at the last few looks, and when each was finished.
+    looks: VecDeque<(Instant, Things)>,
+    /// Something was just done, so the page may have moved.
+    stale: bool,
     /// What was under the pointer just before it was pressed: by the time a
     /// click is looked into, it may have taken the page away.
     hover: Option<(POINT, Option<Control>, Option<String>)>,
+    /// How often in a row the same was found there. Three times is certain, until
+    /// something may have changed.
+    sure: u8,
 }
 
 impl Watcher {
@@ -153,7 +171,12 @@ impl Watcher {
     }
 
     fn look_around(&mut self) {
+        self.sure = 0;
         self.ui.refresh();
+        self.looks.push_back((Instant::now(), self.ui.pressables()));
+        if self.looks.len() > 4 {
+            self.looks.pop_front();
+        }
         for control in self.ui.controls.values() {
             if matches!(control.kind, "edit" | "combobox") && !control.password {
                 let held = self.held.entry(control.name.clone());
@@ -179,7 +202,9 @@ impl Watcher {
             let same = focused
                 .as_ref()
                 .is_some_and(|f| self.ui.same(f, &field.control));
-            if let Some(now) = ui::value_now(&field.control) {
+            if let Some(now) = ui::value_now(&field.control)
+                && (!now.is_empty() || self.ui.is_there(&field.control))
+            {
                 field.now = now;
             }
             if same {
@@ -216,6 +241,7 @@ impl Watcher {
         let Some(field) = self.field.take() else {
             return;
         };
+        self.stale = true;
         self.held.insert(field.label.clone(), field.now.clone());
         if field.now != field.before && field.label != "Address and search bar" {
             self.write(format!(
@@ -232,12 +258,34 @@ impl Watcher {
         unsafe {
             let _ = GetCursorPos(&mut at);
         }
-        if self.hover.as_ref().is_some_and(|(p, _, _)| *p == at) {
+        // A browser's first answer is a guess, so ask again while the pointer
+        // rests, and never let "nothing" stand over something. But not for ever:
+        // a browser mixes up the answers of two who ask at the same time.
+        let resting = self.hover.as_ref().is_some_and(|(p, _, _)| *p == at);
+        if resting && self.sure >= 3 {
             return;
         }
         let control = self.ui.meant_at(at.x, at.y);
-        let question = control.as_ref().and_then(|c| self.question(c));
-        self.hover = Some((at, control, question));
+        let last = self.hover.take().filter(|(p, _, _)| *p == at);
+        self.hover = match (last, control) {
+            (Some((_, Some(known), question)), Some(now)) if self.ui.same(&known, &now) => {
+                self.sure += 1;
+                Some((at, Some(known), question))
+            }
+            (_, Some(now)) => {
+                let question = self.question(&now);
+                self.sure = 1;
+                Some((at, Some(now), question))
+            }
+            (Some(last), None) => {
+                self.sure += 1;
+                Some(last)
+            }
+            (None, None) => {
+                self.sure = 1;
+                Some((at, None, None))
+            }
+        };
     }
 
     /// For one of several answers, what is being asked.
@@ -250,24 +298,52 @@ impl Watcher {
         (name != control.name).then_some(name)
     }
 
-    /// Whether a list of options is open under the user's hand.
+    /// Whether the user is busy with a drop-down.
     fn choosing(&self) -> bool {
-        let focused = self.ui.focused();
-        focused.is_some_and(|f| matches!(f.kind, "item" | "combobox"))
-            && !self.ui.options().is_empty()
+        let listed = |c: &Control| matches!(c.kind, "item" | "combobox");
+        self.field.as_ref().is_some_and(|f| listed(&f.control))
+            || self.ui.focused().as_ref().is_some_and(listed)
     }
 
-    fn clicked(&mut self, at: POINT, right: bool) {
+    /// What is at a spot that was pressed, and the question it answers.
+    fn under(&mut self, at: POINT, when: Instant) -> (Option<Control>, Option<String>) {
         // The pointer may have jumped here, so look now unless it was seen here.
         let near = |p: &POINT| (p.x - at.x).abs() <= 3 && (p.y - at.y).abs() <= 3;
-        let (control, question) = match self.hover.take() {
-            Some((p, control, question)) if near(&p) => (control, question),
+        match self.hover.take() {
+            Some((p, Some(control), question)) if near(&p) => (Some(control), question),
             _ => {
-                let control = self.ui.meant_at(at.x, at.y);
-                let question = control.as_ref().and_then(|c| self.question(c));
-                (control, question)
+                // Pressing it may already have taken the page away, so go by the
+                // last look finished before that, unless what is here now was
+                // there then too.
+                let area = |c: &Control| {
+                    (c.rect.right - c.rect.left) as i64 * (c.rect.bottom - c.rect.top) as i64
+                };
+                let here = |c: &Control| {
+                    let r = &c.rect;
+                    r.left <= at.x && at.x < r.right && r.top <= at.y && at.y < r.bottom
+                };
+                let look = self.looks.iter().rev().find(|(done, _)| *done < when);
+                let things = look.map_or(&[][..], |(_, things)| things);
+                let mut below = things.iter().filter(|(c, _)| here(c)).collect::<Vec<_>>();
+                below.sort_by_key(|(c, _)| area(c));
+                let before = below.first().map(|(c, q)| (c.clone(), q.clone()));
+                let now = self.ui.meant_at(at.x, at.y);
+                let still = |c: &Control| things.iter().any(|(k, _)| self.ui.same(k, c));
+                match (before, now) {
+                    (Some((control, question)), now) if !now.as_ref().is_some_and(still) => {
+                        (Some(control), question)
+                    }
+                    (_, control) => {
+                        let question = control.as_ref().and_then(|c| self.question(c));
+                        (control, question)
+                    }
+                }
             }
-        };
+        }
+    }
+
+    fn clicked(&mut self, control: Option<Control>, question: Option<String>, right: bool) {
+        self.stale = true;
         let verb = if right { "right-click" } else { "click" };
         let Some(control) = control else {
             self.write(format!("{verb} on something without a name"));
@@ -302,15 +378,19 @@ impl Watcher {
                     self.leave_field();
                     return;
                 }
-                Ok(Deed::Click(at, right)) => {
-                    // Picking from an open list ends in the value it leaves.
-                    if self.choosing() {
+                Ok(Deed::Click(at, right, when)) => {
+                    let (control, question) = self.under(at, when);
+                    // Picking from an open list ends in the value it leaves, and
+                    // its options may be gone by now. Anything else is a click,
+                    // even straight after.
+                    let option = control.as_ref().is_none_or(|c| c.kind == "item");
+                    if option && self.choosing() {
                         continue;
                     }
                     // First what was typed, then what was pressed.
                     self.look_at_field();
                     self.leave_field();
-                    self.clicked(at, right);
+                    self.clicked(control, question, right);
                 }
                 Ok(Deed::Key(combo)) => {
                     let choosing = !combo.contains('+') && self.choosing();
@@ -326,7 +406,7 @@ impl Watcher {
             }
             self.look_at_field();
             self.hovered();
-            if looked.elapsed() > Duration::from_millis(250) {
+            if std::mem::take(&mut self.stale) || looked.elapsed() > Duration::from_millis(250) {
                 looked = Instant::now();
                 self.look_around();
             }
@@ -360,7 +440,7 @@ pub fn run(name: &str) -> Result<(), String> {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let ui = Ui::new().map_err(|e| e.message())?;
-    hook();
+    hook()?;
     println!("Watching. Do it once by hand, then press Ctrl+Alt+9.");
     println!("What you put into fields is written down, except passwords.");
     let _banner = overlay::banner("● Watching · do it once, then press Ctrl+Alt+9", None);
@@ -371,7 +451,10 @@ pub fn run(name: &str) -> Result<(), String> {
         title: String::new(),
         field: None,
         held: HashMap::new(),
+        looks: VecDeque::new(),
+        stale: false,
         hover: None,
+        sure: 0,
     };
     watcher.watch(&deeds);
     if watcher.lines.is_empty() {

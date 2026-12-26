@@ -34,7 +34,11 @@ pub fn took(wanted: &str, now: &str) -> bool {
             .collect::<String>()
             .to_lowercase()
     };
-    let lines = |s: &str| s.replace("\r\n", "\n").trim_end().to_string();
+    // Rich text boxes keep every other space of a run as one that does not break.
+    let lines = |s: &str| {
+        let s = desktop::one_line_end(s).replace('\u{a0}', " ");
+        s.trim_end().to_string()
+    };
     if lines(wanted) == lines(now) {
         return true;
     }
@@ -159,6 +163,8 @@ fn write(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> Ou
             return Ok(());
         }
     }
+    // A tab would leave the field, and take the rest of the text with it.
+    let text = &text.replace('\t', "    ");
     type_over(ui, id, text)?;
     let mut last = String::new();
     if until(400, || {
@@ -183,8 +189,14 @@ fn date(text: &str) -> Option<[u32; 3]> {
     let [year, month, day] = parts[..] else {
         return None;
     };
-    (year >= 1000 && (1..=12).contains(&month) && (1..=31).contains(&day))
-        .then_some([year, month, day])
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 => 28 + leap as u32,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    let there = (1000..=9999).contains(&year) && (1..=12).contains(&month);
+    (there && (1..=days).contains(&day)).then_some([year, month, day])
 }
 
 /// A date box is three boxes. Going by their names, not their order, means the
@@ -196,7 +208,7 @@ fn write_date(parts: &[Control], label: &str, text: &str) -> Outcome {
         let part = parts.iter().find(|p| p.name.starts_with(name));
         let part = part.ok_or_else(|| format!("{label} has no {name} part"))?;
         ui::focus(part);
-        desktop::type_text(&format!("{number:0digits$}"), || true);
+        desktop::type_text(&format!("{number:0digits$}"))?;
         if !until(300, || {
             ui::value_now(part).and_then(|v| v.parse().ok()) == Some(number)
         }) {
@@ -234,7 +246,7 @@ fn type_over(ui: &mut Ui, id: u32, text: &str) -> Outcome {
     if text.is_empty() {
         desktop::press("delete")?;
     } else {
-        desktop::type_text(text, || true);
+        desktop::type_text(text)?;
     }
     Ok(())
 }
@@ -271,7 +283,16 @@ fn switch(ui: &mut Ui, id: u32, label: &str, text: &str) -> Outcome {
 /// The one option that is meant, or none if that is not certain.
 fn pick<'a>(options: &'a [Control], text: &str) -> Option<&'a Control> {
     let names: Vec<&str> = options.iter().map(|o| o.name.as_str()).collect();
-    meant(&names, text).map(|i| &options[i])
+    let one = &options[meant(&names, text)?];
+    // Two that are called the same, in two places, may not be the same.
+    let apart = |other: &Control| {
+        let (a, b) = (&one.rect, &other.rect);
+        other.visible
+            && one.visible
+            && (a.bottom <= b.top || b.bottom <= a.top || a.right <= b.left || b.right <= a.left)
+    };
+    let same = |o: &&Control| squash(&o.name) == squash(&one.name) && apart(o);
+    options.iter().find(same).is_none().then_some(one)
 }
 
 fn meant(names: &[&str], text: &str) -> Option<usize> {
@@ -283,6 +304,9 @@ fn meant(names: &[&str], text: &str) -> Option<usize> {
             _ => None,
         }
     };
+    if wanted.is_empty() {
+        return None;
+    }
     if let Some(exact) = names.iter().position(|n| squash(n) == wanted) {
         return Some(exact);
     }
@@ -300,7 +324,12 @@ fn meant(names: &[&str], text: &str) -> Option<usize> {
     {
         return Some(same);
     }
-    if let Some(longer) = only(&|name| name.starts_with(&wanted)) {
+    // "Yes" is "Yes, with sponsorship". "No" is not "Not applicable".
+    let begins = |name: &str| {
+        let rest = name.strip_prefix(&wanted);
+        rest.is_some_and(|r| !r.starts_with(char::is_alphanumeric))
+    };
+    if let Some(longer) = only(&begins) {
         return Some(longer);
     }
     // "Austin, Texas, United States" means "Austin, Texas". Only for lists of
@@ -424,10 +453,24 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
         desktop::click(false, 1);
     }
     let mut seen = Vec::new();
+    let mut nearly = None;
     let found = until(2500, || {
         seen = ui.options();
-        pick(&seen, text).is_some()
-    });
+        let Some(option) = pick(&seen, text) else {
+            nearly = None;
+            return false;
+        };
+        // Something that only comes close may be the first of a list that is
+        // still loading, with the right one yet to come.
+        let now = (option.name.clone(), seen.len());
+        let settled = nearly.as_ref().is_some_and(|(before, since): &(_, Instant)| {
+            *before == now && since.elapsed() > Duration::from_millis(250)
+        });
+        if nearly.as_ref().is_none_or(|(before, _)| *before != now) {
+            nearly = Some((now, Instant::now()));
+        }
+        squash(&option.name) == squash(text) || settled
+    }) || pick(&seen, text).is_some();
     if !found {
         // Nothing matched the search, so see what there is without one.
         if ui::value_now(control).is_some_and(|v| !v.is_empty()) {
@@ -485,6 +528,7 @@ fn choose_listed(ui: &mut Ui, control: &Control, label: &str, text: &str) -> Out
         ui::scroll_to(control);
     }
     ui::focus(control);
+    let page = unsafe { GetForegroundWindow() };
     desktop::press("alt+down")?;
     let mut options = Vec::new();
     until(800, || {
@@ -504,11 +548,20 @@ fn choose_listed(ui: &mut Ui, control: &Control, label: &str, text: &str) -> Out
         .iter()
         .position(|o| o.name == option.name)
         .unwrap_or(0);
-    desktop::press("home")?;
+    let press = |key: &str| {
+        // An open list may be a window of its own, but never another program's.
+        let front = unsafe { GetForegroundWindow() };
+        if front != page && desktop::process(front) != desktop::process(page) {
+            let program = desktop::program(front);
+            return Err(format!("{label}: {program} came to the front"));
+        }
+        desktop::press(key)
+    };
+    press("home")?;
     for _ in 0..place {
-        desktop::press("down")?;
+        press("down")?;
     }
-    desktop::press("enter")?;
+    press("enter")?;
     if until(500, || shows(&option.name)) {
         return Ok(());
     }
@@ -522,6 +575,7 @@ fn choose_listed(ui: &mut Ui, control: &Control, label: &str, text: &str) -> Out
 
 /// A file field: press it, and answer the Windows file dialog.
 fn attach(ui: &mut Ui, id: u32, label: &str, path: &str) -> Outcome {
+    let path = &path.replace('/', "\\");
     let file = Path::new(path);
     if !file.is_file() {
         return Err(format!("{label}: there is no file {path:?}"));
@@ -545,12 +599,23 @@ fn attach(ui: &mut Ui, id: u32, label: &str, path: &str) -> Outcome {
     let name = name.ok_or("the file dialog has no name box")?;
     ui::focus(&name);
     ui::set_value(&name, path);
-    if !until(500, || ui::value_now(&name).is_some_and(|v| v == path)) {
+    if !until(500, || ui::value_now(&name).as_deref() == Some(path)) {
         let _ = desktop::press("escape");
         return Err(format!("{label}: the file dialog would not take the path"));
     }
+    let window = unsafe { GetForegroundWindow() };
     desktop::press("enter")?;
-    if !until(4000, || !dialog()) {
+    // The list of suggestions can swallow the first one. Asking the dialog itself
+    // cannot reach the page behind it.
+    let mut closed = false;
+    for _ in 0..3 {
+        closed = until(1300, || !dialog());
+        if closed {
+            break;
+        }
+        desktop::accept(window);
+    }
+    if !closed {
         let _ = desktop::press("escape");
         return Err(format!("{label}: the file dialog refused {path:?}"));
     }
@@ -593,11 +658,52 @@ mod tests {
             None
         );
         assert_eq!(meant(&[], "x"), None);
+        // The start of a word is another word.
+        assert_eq!(meant(&["Not applicable", "Yes"], "No"), None);
+        assert_eq!(meant(&["10+ years"], "1"), None);
+        assert_eq!(meant(&["1-3 years", "10+ years"], "1"), Some(0));
+        // Nothing means nothing, even when there is only one to choose.
+        assert_eq!(meant(&["Yes"], ""), None);
+        assert_eq!(meant(&["Yes"], " - "), None);
         let gender = ["Male", "Decline To Self Identify"];
         assert_eq!(meant(&gender, "Decline to self-identify"), Some(1));
         // Punctuation alone may be all that tells two apart: then it is neither.
         assert_eq!(meant(&["C", "C#", "C++"], "c-"), None);
         assert_eq!(meant(&["C", "C#", "C++"], "C#"), Some(1));
+    }
+
+    #[test]
+    fn the_order_of_a_list_never_decides_what_is_chosen() {
+        let words = ["Yes", "No", "Yes, with sponsorship", "Not applicable", "Austin, Texas", "Austin, Minnesota",
+            "Austin, Texas, USA", "1-3 years", "10+ years", "C", "C#", "C++", "", "Decline to self-identify"];
+        crate::chance::often(4000, |c| {
+            let mut names: Vec<&str> = words.iter().copied().filter(|_| c.below(2) == 0).collect();
+            let wanted = if c.below(3) == 0 { c.text(4) } else { c.one(&words).to_string() };
+            let first = meant(&names, &wanted).map(|i| names[i]);
+            names.reverse();
+            assert_eq!(meant(&names, &wanted).map(|i| names[i]), first, "{wanted:?} of {names:?}");
+            // What is there word for word is always it.
+            if !wanted.trim().is_empty() && names.contains(&wanted.as_str()) {
+                assert_eq!(first, Some(wanted.as_str()));
+            }
+            // And no is never yes.
+            let says = |s: &str, word: &str| squash(s).split(|c: char| !c.is_alphanumeric()).any(|w| w == word);
+            if let Some(first) = first {
+                assert!(!(says(&wanted, "yes") && says(first, "no")) && !(says(&wanted, "no") && says(first, "yes")));
+            }
+        });
+    }
+
+    #[test]
+    fn what_a_field_holds_is_only_ever_forgiven_its_line_ends() {
+        crate::chance::often(4000, |c| {
+            let (a, b) = (c.text(6), c.text(6));
+            assert!(took(&a, &a), "{a:?}");
+            if took(&a, &b) {
+                let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+                assert_eq!(bare(&a), bare(&b), "{a:?} {b:?}");
+            }
+        });
     }
 
     #[test]
@@ -613,7 +719,9 @@ mod tests {
     #[test]
     fn dates_are_year_first_and_possible() {
         assert_eq!(date("2027-02-01"), Some([2027, 2, 1]));
-        for wrong in ["02/01/2027", "2027-13-01", "27-02-01", "2027-02", "soon"] {
+        assert_eq!(date(" 2028-02-29 "), Some([2028, 2, 29]));
+        for wrong in ["2027-02-29", "2100-02-29", "2027-04-31", "2027-00-10", "2027-01-00", "12027-01-01", "",
+            "02/01/2027", "2027-13-01", "27-02-01", "2027-02", "soon"] {
             assert_eq!(date(wrong), None, "{wrong}");
         }
     }
@@ -621,7 +729,9 @@ mod tests {
     #[test]
     fn a_page_may_format_a_phone_number_but_nothing_else() {
         assert!(took("5125550147", "(512) 555-0147"));
-        assert!(took("a\nb", "a\r\nb"));
+        assert!(took("a\nb", "a\r\nb") && took("a\nb", "a\rb"));
+        assert!(took("two  spaces", "two \u{a0}spaces"));
+        assert!(!took("two  spaces", "two spaces"));
         assert!(!took("5125550147", "(512) 555-014"));
         assert!(!took("8", "80"));
         assert!(!took("1.5", "15"));
