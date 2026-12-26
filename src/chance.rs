@@ -83,7 +83,11 @@ impl Chance {
 
 /// Runs a check on many seeds, and says which one failed.
 pub fn often(times: u64, check: impl Fn(&mut Chance) + std::panic::RefUnwindSafe) {
-    for seed in 1..=times {
+    // `MACH9_TIMES=50` looks fifty times as far.
+    let further = std::env::var("MACH9_TIMES")
+        .ok()
+        .and_then(|t| t.parse().ok());
+    for seed in 1..=times * further.unwrap_or(1) {
         let run = || check(&mut Chance::new(seed));
         if let Err(why) = std::panic::catch_unwind(run) {
             eprintln!("failed with seed {seed}");

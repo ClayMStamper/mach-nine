@@ -34,6 +34,9 @@ fn main() {
     if args.first().is_some_and(|a| a == "trace") {
         return trace::show(args.get(1).map(String::as_str));
     }
+    if args.first().is_some_and(|a| a == "--version" || a == "-V") {
+        return println!("mach9 {}", env!("CARGO_PKG_VERSION"));
+    }
     let first = args.first().map(String::as_str);
     let role = first
         .filter(|r| ["mcp", "watch"].contains(r))

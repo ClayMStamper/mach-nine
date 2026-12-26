@@ -254,7 +254,7 @@ All but the first take over the mouse, and use only pages served from your own m
 and windows they open themselves.
 
 ```powershell
-cargo test --profile quick                                                        # no desktop
+cargo test --profile quick                                                        # no desktop. MACH9_TIMES=1500 looks further
 cargo build --profile quick --examples
 cargo test --profile quick --test front  -- --ignored --test-threads 1            # Claude's worst days
 cargo test --profile quick --test faults -- --ignored --test-threads 1            # things going wrong on purpose

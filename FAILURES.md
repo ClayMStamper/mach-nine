@@ -16,7 +16,7 @@ in version 0.4, and that 0.5 fixes. Tests are in `src/` unless a file is named.
 | A window arrives in the middle of a long text. **Found** | Typing stops within 16 characters, and says how far it got | `faults`: a_window_that_arrives_in_the_middle_of_a_text |
 | Calculator, Settings and other Store apps all look like one program. **Found** | Each is told by the app inside the frame, for guards and permissions alike | `roam`: any_tab_of_any_window |
 | A window that was just minimized still counts as in front. **Found** | It is restored before it is used | `roam`: a_window_put_away |
-| A program run as administrator is in front and will not give way. **Found** | The wanted window is minimized and restored, which does bring it up | not brought about: it takes an administrator. It came up by itself, in 17 tests |
+| A program run as administrator is in front and will not give way. **Found** | The wanted window is minimized and restored, up to four times, and the log says what Windows answered | `faults`: a_window_run_as_administrator, if one is open; it says so if not |
 | "[7]" or "1" is taken for part of some title. **Found** | Too vague: only a whole title or a whole word will do | the_window_that_is_meant |
 | "page 1" also fits "page 10" | Whole titles and whole words come first | the_window_that_is_meant, a_title_always_finds_itself |
 | The page moves, redraws, or is covered as it is clicked | Aims again; refuses if covered | `ground`: a_button_that_moves, a_banner_in_the_way, a_control_from_a_page_that_is_gone |
@@ -36,9 +36,10 @@ in version 0.4, and that 0.5 fixes. Tests are in `src/` unless a file is named.
 | A tab in an answer moves to the next field, which gets the rest. **Found** | Becomes spaces in a form | `faults`: every_odd_field |
 | Line ends from an old Mac are lost, or rich text swaps spaces. **Found** | Taken for what they are | a_page_may_format_a_phone_number, what_a_field_holds |
 | 31 April. **Found** | Refused | dates_are_year_first_and_possible |
-| Notepad loses or doubles characters that are typed fast. **Found** | Real keys where there are any; for the rest it watches each one land | `roam`: a_text_editor_is_a_field |
+| Notepad loses characters that are typed fast, now and then the end of a burst. **Found** | Real keys where there are any; it watches each burst land, and types a lost end again. Anything else that is wrong is reported | only_a_lost_end_is_typed_again, `roam`: a_text_editor_is_a_field |
 | A text editor's page looks like a web page, so its text was never told. **Found** | It is a field | `roam`: a_text_editor_is_a_field |
-| A list's options contain the marks that a kept path is written with. **Found** | Replaced, and still found | a_way_tells_what_every_list_offers |
+| A new page is waited for, and something else comes to the front. **Found** | Only a window of the browser counts | `ground`: a_page_is_opened_and_read |
+| A list's options, or a question's name, contain the marks that a kept path is written with. **Found** | Replaced or passed over, and still found | a_way_tells_what_every_list_offers |
 | A field takes at most 5 characters, and is set to 7 | **Not caught.** Windows does not say what the limit is, and the page shows all 7 | none |
 
 ## Done twice, or not at all

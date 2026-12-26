@@ -81,6 +81,36 @@ pub fn windows() -> Vec<Window> {
     list
 }
 
+pub fn front() -> isize {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize
+}
+
+/// Whether a window belongs to a program that runs as administrator.
+pub fn out_of_reach(window: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Security::*;
+    use windows::Win32::System::Threading::*;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut id = 0;
+    unsafe {
+        GetWindowThreadProcessId(window, Some(&mut id));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) else {
+            return false;
+        };
+        let mut token = Default::default();
+        let asked = OpenProcessToken(process, TOKEN_QUERY, &mut token);
+        let _ = CloseHandle(process);
+        if asked.is_err() {
+            return true;
+        }
+        let mut answer = TOKEN_ELEVATION::default();
+        let (at, size) = (&raw mut answer, size_of::<TOKEN_ELEVATION>() as u32);
+        let told = GetTokenInformation(token, TokenElevation, Some(at.cast()), size, &mut 0);
+        let _ = CloseHandle(token);
+        told.is_ok() && answer.TokenIsElevated != 0
+    }
+}
+
 fn close(window: isize) {
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};

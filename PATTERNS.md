@@ -378,6 +378,11 @@ already done. That is a bad trade next to "never press Submit twice".
   slower. This is (8) and (9) again, for typing.
 - **Reading the code found the worst ones.** A tab in a list item meant that it was
   applied for again on every run. No test had ever had a tab in it.
+- **Random input is worth its patience.** A question whose name held a quote mark was
+  read back wrong from a kept path. It took a million cases to come up, and about a minute
+  to get there.
+- **An installer waiting for an answer** stopped 17 tests at once: it ran as
+  administrator, stood in front, and would not give way. No list of failures had it.
 - **Going to a tab** took 1.6 s, one window after another; asked all at once, with what
   was found remembered, 0.07 s.
 - **One breath got longer.** Six codes from six places: the model now asks for all

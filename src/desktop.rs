@@ -195,15 +195,61 @@ pub fn windows() -> Vec<(HWND, String)> {
     list
 }
 
-pub fn activate(window: HWND) {
+pub fn activate(window: HWND) -> bool {
     unsafe {
         if IsIconic(window).as_bool() {
             let _ = ShowWindow(window, SW_RESTORE);
         }
         // Windows only lets the latest sender of input take the foreground.
         send(&[mouse(MOUSEEVENTF_MOVE, 0, 0, 0)]);
-        let _ = SetForegroundWindow(window);
+        // Tests can have it refused, as Windows does when it likes.
+        std::env::var_os("MACH9_REFUSED").is_none() && SetForegroundWindow(window).as_bool()
     }
+}
+
+/// Clicks where a window says that it is only its title bar, which does nothing
+/// but bring it to the front. It is put on top first, or something else might be hit.
+fn click_title_bar(window: HWND) -> bool {
+    let mut at = RECT::default();
+    let stay = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    unsafe {
+        let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, stay);
+        let _ = SetWindowPos(window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, stay);
+        let _ = GetWindowRect(window, &mut at);
+    }
+    let is_title = |x: i32, y: i32| unsafe {
+        if GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) != window {
+            return false;
+        }
+        let place = LPARAM(((y as isize & 0xffff) << 16) | (x as isize & 0xffff));
+        let mut answer = 0;
+        let how = SMTO_ABORTIFHUNG;
+        SendMessageTimeoutW(
+            window,
+            WM_NCHITTEST,
+            WPARAM(0),
+            place,
+            how,
+            100,
+            Some(&mut answer),
+        );
+        answer == HTCAPTION as usize
+    };
+    for down in [6, 12, 20, 30] {
+        for part in 1..16 {
+            let (x, y) = (at.left + (at.right - at.left) * part / 16, at.top + down);
+            if is_title(x, y) {
+                place(x, y);
+                sleep(Duration::from_millis(10));
+                // It must still be there when the button goes down.
+                if is_title(x, y) {
+                    click(false, 1);
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Launches an app, file or address the way the Run box would, then waits for it.
@@ -390,20 +436,25 @@ pub fn bring(window: HWND) -> bool {
         if unsafe { GetForegroundWindow() == window && !IsIconic(window).as_bool() } {
             return true;
         }
-        activate(window);
+        let allowed = activate(window);
         sleep(Duration::from_millis(20));
-        // A program run as administrator does not give up the front to us. But a
-        // window that is being restored takes it.
-        if start.elapsed() > Duration::from_millis(300 + 600 * around) {
+        // With a program run as administrator in front, Windows may refuse us for as
+        // long as it stays there. But whoever clicks a window gets it, and one that
+        // is being restored often takes the front too.
+        if start.elapsed() > Duration::from_millis(100 + 500 * around) {
             around += 1;
-            let zoomed = unsafe { IsZoomed(window) }.as_bool();
-            unsafe {
-                let _ = ShowWindow(window, SW_MINIMIZE);
-                let _ = ShowWindow(window, if zoomed { SW_SHOWMAXIMIZED } else { SW_RESTORE });
+            let clicked = around % 2 == 1 && click_title_bar(window);
+            if !clicked {
+                let zoomed = unsafe { IsZoomed(window) }.as_bool();
+                unsafe {
+                    let _ = ShowWindow(window, SW_MINIMIZE);
+                    let _ = ShowWindow(window, if zoomed { SW_SHOWMAXIMIZED } else { SW_RESTORE });
+                }
             }
-            let front = unsafe { GetForegroundWindow() };
-            let now = program(front);
-            crate::trace::event("brought the long way", serde_json::json!({"front": now}));
+            crate::trace::event(
+                "brought the long way",
+                serde_json::json!({"allowed": allowed, "clicked": clicked, "try": around}),
+            );
             // Restoring is animated, and asking again at once would undo it.
             let asked = Instant::now();
             while asked.elapsed() < Duration::from_millis(250)

@@ -180,7 +180,11 @@ enum Went {
 
 /// What an earlier path knew a drop-down to offer.
 fn known_options(path: &str, name: &str) -> Option<Vec<String>> {
-    let (_, after) = path.split_once(&format!("{name:?} one of ["))?;
+    let start = format!("{name:?} one of [");
+    // A quote mark inside a longer name is not where this one begins.
+    let mut found = path.match_indices(&start);
+    let (at, _) = found.find(|(at, _)| !path[..*at].ends_with('\\'))?;
+    let after = &path[at + start.len()..];
     let (options, _) = after.split_once(']')?;
     Some(options.split(" | ").map(String::from).collect())
 }
@@ -1622,6 +1626,8 @@ mod tests {
 
     #[test]
     fn what_a_list_offers_is_not_forgotten_by_the_next_round() {
+        let quoted = r#"fill "The \"Pet" one of [a | b], "Pet" one of [c]"#;
+        assert_eq!(known_options(quoted, "Pet"), Some(vec!["c".to_string()]));
         let path = r#"fill "City", "Gender" one of [Male | Decline (he/him)], "Pet"; wait"#;
         let known = known_options(path, "Gender").unwrap();
         assert_eq!(known, ["Male", "Decline (he/him)"]);

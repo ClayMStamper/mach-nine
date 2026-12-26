@@ -371,3 +371,80 @@ fn looking_through_every_window_never_brings_the_server_down() {
         closing.join().unwrap();
     }
 }
+
+/// Needs a window of a program that runs as administrator, and cannot open one by
+/// itself. If there is none, it says so. It rests the pointer on it, no more.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_window_run_as_administrator_gives_way() {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, SetCursorPos};
+    let site = Site::start();
+    let _browser = Browser::open(&site.url("/desk/Pebble/two"));
+    let mut tools = Tools::start("");
+    tools.go_to("Pebble");
+    let above = windows().into_iter().find(|w| {
+        let window = HWND(w.handle as *mut _);
+        out_of_reach(window) && !unsafe { IsIconic(window) }.as_bool()
+    });
+    let Some(above) = above else {
+        println!("NOT TESTED: no window of an administrator's program is open");
+        return;
+    };
+    let window = HWND(above.handle as *mut _);
+    let mut held = 0;
+    for _ in 0..4 {
+        // It may well be told that it can do nothing there.
+        tools.act(json!([{"do": "focus", "text": above.title}]));
+        // Something in front of it closes, and Windows gives it the front.
+        drop(Browser::open(&site.url("/desk/Passing/by")));
+        let mut at = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(window, &mut at);
+            let _ = SetCursorPos((at.left + at.right) / 2, (at.top + at.bottom) / 2);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        held += (front() == above.handle) as u32;
+        let mut other = Tools::start("");
+        let r = other.act(json!([{"do": "focus", "text": "Pebble"}, {"do": "read"}]));
+        println!("{:?} failed: {}", r.took, r.failed);
+        assert!(!r.failed && r.text.contains("two"), "{}", r.text);
+    }
+    println!("{} held the front {held} of 4 times", above.title);
+}
+
+/// Windows does not always let a program bring a window to the front. A click on
+/// its title bar does, and must press nothing on the way.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_window_comes_forward_even_if_windows_refuses() {
+    let site = Site::start();
+    let desk = Desk::clear(&["CabinetWClass"]);
+    let _one = Browser::with_tabs(&[site.url("/desk/Pebble/two"), site.url("/desk/Flint/three")]);
+    let _two = Browser::open(&site.url("/desk/Marble/four"));
+    unsafe { std::env::set_var("MACH9_REFUSED", "1") };
+    let mut tools = Tools::start("");
+    unsafe { std::env::remove_var("MACH9_REFUSED") };
+    let folder = tools.home.join("refusedfolder");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("quartz.txt"), "five").unwrap();
+    let mut child = std::process::Command::new("explorer")
+        .arg(&folder)
+        .spawn()
+        .unwrap();
+    std::thread::spawn(move || child.wait());
+    tools.go_to("refusedfolder");
+    for _ in 0..3 {
+        for (name, holds) in [
+            ("Pebble", "two"),
+            ("Marble", "four"),
+            ("Flint", "three"),
+            ("refusedfolder", "quartz"),
+        ] {
+            let r = tools.act(json!([{"do": "focus", "text": name}, {"do": "read"}]));
+            println!("{name} {:?}", r.took);
+            assert!(!r.failed && r.text.contains(holds), "{name}: {}", r.text);
+        }
+    }
+    drop(desk);
+}

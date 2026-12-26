@@ -25,6 +25,7 @@ const HELP: &str = "\
 mach9 [options] [task]        run a task, or open a prompt
 mach9 remember <preference>   keep a preference for every later run
 mach9 watch <name>            show it something: do it once by hand, by that name
+mach9 trace                   what the latest run did, step by step, and how long it took
 
   --each <file> <task>  do the task once per line of a file; {} is the line
   --like <name> <task>  do what you showed it under that name, with these details
