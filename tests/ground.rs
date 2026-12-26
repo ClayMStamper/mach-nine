@@ -890,3 +890,67 @@ fn a_list_is_read_past_its_edge() {
     let r = tools.act(json!([{"do": "fill", "fields": {"Gender": "Decline To Self Identify"}}]));
     assert!(!r.failed, "{}", r.text);
 }
+
+/// Shows it an application by hand, with the pilot's own hands standing in for
+/// a person's, and gives back what was written down.
+fn show(tools: &mut Tools) -> String {
+    use std::process::{Command, Stdio};
+    let mut watcher = Command::new(env!("CARGO_BIN_EXE_mach9"))
+        .args(["watch", "practice"])
+        .env("MACH9_HOME", &tools.home)
+        .env("MACH9_WATCH_ALL", "1")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    let view = tools.see().text;
+    let number = |label: &str| id_of(&view, label).parse::<u32>().unwrap();
+    for (label, text) in [
+        ("\"Full name\"", "Ada Practice"),
+        ("\"Email\"", "ada@example.test"),
+        ("\"LinkedIn URL\"", "https://example.test/ada"),
+    ] {
+        let r = tools.act(json!([{"do": "type", "el": number(label), "text": text}]));
+        assert!(!r.failed, "{}", r.text);
+    }
+    let r = tools.act(json!([{"do": "fill", "fields": {"Location": "Austin, Texas", "Country": "United States"}}, {"do": "click", "el": "Next"}, {"do": "wait", "text": "Submit application"}]));
+    assert!(!r.failed, "{}", r.text);
+    let view = r.text;
+    let years: u32 = id_of(&view, "\"Years of experience\"").parse().unwrap();
+    let no: u32 = view
+        .lines()
+        .filter(|l| l.contains("radio \"No\""))
+        .nth(1)
+        .map(|l| id_of(l, "radio"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let r = tools.act(json!([{"do": "click", "el": no}, {"do": "type", "el": years, "text": "8"},
+        {"do": "click", "el": "I confirm this information is accurate"}, {"do": "key", "text": "ctrl+alt+9"}]));
+    assert!(!r.failed, "{}", r.text);
+    assert!(watcher.wait().unwrap().success());
+    std::fs::read_to_string(tools.home.join("shown/practice.txt")).unwrap()
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn what_is_shown_by_hand_is_written_down_by_name() {
+    let (_site, _browser, mut tools) = at("", true);
+    first_page(&mut tools);
+    let shown = show(&mut tools);
+    println!("{shown}");
+    for line in [
+        "in 127.0.0.1:",
+        "set edit \"Full name\" to \"Ada Practice\"",
+        "set edit \"Email\" to \"ada@example.test\"",
+        "\"Location\" to \"Austin, Texas\"",
+        "\"Country\" to \"United States\"",
+        "click button \"Next\"",
+        "answer \"Will you need visa sponsorship?\" with \"No\"",
+        "\"Years of experience\" to \"8\"",
+        "turn \"I confirm this information is accurate\" on",
+    ] {
+        assert!(shown.contains(line), "{line} is not in:\n{shown}");
+    }
+    assert!(!shown.contains("ctrl+alt+9"), "{shown}");
+}

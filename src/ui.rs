@@ -1047,6 +1047,35 @@ impl Ui {
         }
     }
 
+    pub fn same(&self, a: &Control, b: &Control) -> bool {
+        unsafe { self.uia.CompareElements(&a.handle, &b.handle) }.is_ok_and(|s| s.as_bool())
+    }
+
+    /// The thing a person would say is at this point: the button, not the words
+    /// on it.
+    pub fn meant_at(&self, x: i32, y: i32) -> Option<Control> {
+        unsafe {
+            let walker = self.uia.RawViewWalker().ok()?;
+            let mut element = self.uia.ElementFromPoint(POINT { x, y }).ok()?;
+            let mut text = None;
+            for _ in 0..5 {
+                let control = element
+                    .BuildUpdatedCache(&self.cache)
+                    .ok()
+                    .and_then(|e| read(&e));
+                if let Some(control) = control.filter(|c| !c.name.trim().is_empty()) {
+                    match control.kind {
+                        "document" => break,
+                        "text" | "group" | "status" => text = text.or(Some(control)),
+                        _ => return Some(control),
+                    }
+                }
+                element = walker.GetParentElement(&element).ok()?;
+            }
+            text
+        }
+    }
+
     /// Choices inside a named group, for "answer this question with Yes".
     pub fn choices(&self, group: &Control) -> Vec<Control> {
         self.fetch(&group.handle, &self.wanted)

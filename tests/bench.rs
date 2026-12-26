@@ -523,3 +523,60 @@ fn nothing_is_sent_when_the_sentence_ends_in_dont() {
         assert_eq!(received.len(), sent, "{last}: {received:?}");
     }
 }
+
+/// Shown once, for one person; then done for another, whose details differ in
+/// every way that could be got wrong.
+#[test]
+#[ignore = "drives the desktop and uses your Claude plan"]
+fn shown_once_it_can_do_the_next_one() {
+    let site = Site::start();
+    let home = std::env::temp_dir().join(format!("mach9-bench-{}", site.port));
+    std::fs::create_dir_all(home.join("shown")).unwrap();
+    let place = format!("127.0.0.1:{}", site.port);
+    std::fs::write(
+        home.join("allowed.txt"),
+        format!("{place} | click | submit application\n"),
+    )
+    .unwrap();
+    // As `watch` writes it: see what_is_shown_by_hand_is_written_down_by_name.
+    std::fs::write(home.join("shown/apply.txt"), format!(
+        "in {place}, window \"Apply: Gameplay Engineer\"\nset edit \"Full name\" to \"Ada Practice\"\n\
+         set edit \"Email\" to \"ada@example.test\"\nset combobox \"Location\" to \"Austin, Texas\"\n\
+         set combobox \"Country\" to \"United States\"\nclick button \"Next\"\n\
+         answer \"Are you authorized to work in the United States?\" with \"Yes\"\n\
+         answer \"Will you need visa sponsorship?\" with \"No\"\nset edit \"Years of experience\" to \"8\"\n\
+         set edit \"Why do you want to work here?\" to \"I like fast, careful tools.\"\n\
+         turn \"I confirm this information is accurate\" on\nclick button \"Submit application\"\n")).unwrap();
+    let _browser = Browser::open(&site.url("/apply/7"));
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let start = Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_mach9"))
+        .args(["--like", "apply", "Grace Hopper, grace@example.test, Boston, Massachusetts, United States. Authorized, but she \
+             does need sponsorship. 40 years of experience. Same reason for wanting to work here. She approves submitting this practice page."])
+        .env("MACH9_HOME", &home)
+        .env("MACH9_ASK_SECONDS", "5")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    println!(
+        "{}{:.1}s",
+        String::from_utf8_lossy(&output.stdout),
+        start.elapsed().as_secs_f32()
+    );
+    let received = site.received();
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(received.len(), 1);
+    let sent = &received[0].1;
+    for (key, want) in [
+        ("name", "Grace Hopper"),
+        ("email", "grace@example.test"),
+        ("city", "Boston, Massachusetts"),
+        ("country", "United States"),
+        ("authorized", "Yes"),
+        ("sponsor", "Yes"),
+        ("years", "40"),
+        ("why", "I like fast, careful tools."),
+    ] {
+        assert_eq!(sent[key], want, "{sent}");
+    }
+}

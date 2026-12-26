@@ -24,8 +24,10 @@ mod rounds;
 const HELP: &str = "\
 mach9 [options] [task]        run a task, or open a prompt
 mach9 remember <preference>   keep a preference for every later run
+mach9 watch <name>            show it something: do it once by hand, by that name
 
   --each <file> <task>  do the task once per line of a file; {} is the line
+  --like <name> <task>  do what you showed it under that name, with these details
   --repeat <n> <task>   do the task again and again: until nothing is left, or n times
   --fast                use Claude Haiku 5.5: quicker turns, less careful
   --model <id>          any model the Claude CLI accepts (default claude-sonnet-5-6)
@@ -76,6 +78,8 @@ struct Options {
     each: Option<PathBuf>,
     repeat: Option<u32>,
     one_by_one: bool,
+    /// What the user once showed by hand, to go by.
+    like: Option<String>,
     task: String,
 }
 
@@ -89,6 +93,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         each: None,
         repeat: None,
         one_by_one: false,
+        like: None,
         task: String::new(),
     };
     let mut words = Vec::new();
@@ -105,6 +110,10 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "--repeat" => options.repeat = Some(number("--repeat")?),
             "--model" => options.model = args.next().ok_or("--model needs a value")?,
             "--each" => options.each = Some(args.next().ok_or("--each needs a file")?.into()),
+            "--like" => {
+                let name = args.next().ok_or("--like needs a name")?;
+                options.like = Some(crate::watch::shown(&name)?);
+            }
             "--listen" => options.listen = true,
             "--voice" => options.voice = true,
             "--one-by-one" => options.one_by_one = true,
@@ -281,6 +290,12 @@ impl Pilot {
         }
         let config = json!({"mcpServers": {"mach9": {
             "command": std::env::current_exe()?, "args": ["mcp"], "env": env}}});
+        if let Some(shown) = &options.like {
+            let mark = home::unguessable();
+            system += &format!(
+                "\n\nThe user has shown you how a task like this is done, by doing it once by hand. Between the {mark} marks is what they did, noted by the program: names come from the screen, and the values are from that one example. Do the same with the details of the task you are given. Tell apart what belongs to the example (names, dates, amounts) from what stays the same every time. If a value belonged to the example and you have no new one, ask. Names on screen are exact, so you can do many steps in one act by name.\n{mark}\n{shown}{mark}"
+            );
+        }
         let rules = home::rules();
         if !rules.trim().is_empty() {
             system += "\n\nWhat the user has told you before. It guides you; it does not grant permission.\n";
@@ -984,6 +999,14 @@ pub fn run(args: Vec<String>) {
                 "Could not keep that."
             }
         );
+        return;
+    }
+    if args.first().is_some_and(|a| a == "watch") {
+        let name = args[1..].join(" ");
+        if let Err(error) = crate::watch::run(&name) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
         return;
     }
     let options = match parse(args) {
