@@ -102,3 +102,7 @@ MCP server with two tools, `see` and `act`.
 | `src/overlay.rs` | The banner and the circle |
 
 Not affiliated with Anthropic or OpenAI.
+
+## License
+
+[MIT](LICENSE).

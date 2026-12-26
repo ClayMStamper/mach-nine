@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Fast desktop control for Claude, on top of the Claude CLI"
 repository = "https://github.com/ClayMStamper/mach-nine"
+license = "MIT"
 
 [dependencies]
 base64 = "0.23.1"
