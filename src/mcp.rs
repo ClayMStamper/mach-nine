@@ -1184,8 +1184,16 @@ impl Server {
                 ))
             } else {
                 let span = trace::begin(&format!("step {action}"), json!({"number": number + 1}));
+                self.ui.meant = (!moving).then(|| (expected, there.clone()));
                 let result = self.step(step);
+                let lost = self.ui.lost();
+                self.ui.meant = None;
                 let result = match result {
+                    // Nothing was found because the window is gone, which is
+                    // what the model has to know.
+                    Err(error) if lost && !presses(action) => Err(format!(
+                        "the window this was for is no longer in front, so nothing more was put in. {error}"
+                    )),
                     Ok(()) if desktop::input_was_refused() => Err(
                         "Windows refused the input: the PC is locked, or asks for an administrator"
                             .into(),
@@ -1207,8 +1215,12 @@ impl Server {
                 self.mine = Some(unsafe { GetForegroundWindow() });
             }
             if step["do"] != "wait" {
-                expected = unsafe { GetForegroundWindow() };
-                program = desktop::program(expected);
+                let front = unsafe { GetForegroundWindow() };
+                let new = !there.contains(&(front.0 as isize));
+                if follows(action, expected, &program, front, new) {
+                    expected = front;
+                    program = desktop::program(front);
+                }
             }
             if let Err(error) = result {
                 trace::evidence(if trace::full() { &error } else { action });
@@ -1298,6 +1310,28 @@ fn on_monitor(monitor: RECT, x: i64, y: i64) -> Result<(i32, i32), String> {
     ))
 }
 
+fn presses(action: &str) -> bool {
+    matches!(
+        action,
+        "click" | "double_click" | "right_click" | "key" | "drag"
+    )
+}
+
+/// Whether the window in front after a step is where the next one belongs.
+/// A press may lead somewhere else. Filling in and typing never do: if another
+/// window is in front after those, theirs has closed or was pushed aside.
+fn follows(action: &str, before: HWND, program: &str, front: HWND, new: bool) -> bool {
+    if front == before || desktop::related(front, before) {
+        return true;
+    }
+    let same = || desktop::program(front) == program;
+    match action {
+        "open" | "focus" | "read" => true,
+        _ if presses(action) => new || same() || desktop::is_up(before),
+        _ => new && same(),
+    }
+}
+
 /// Why the window in front is not one that the next step can be meant for.
 fn pushed_in(
     expected: HWND,
@@ -1313,10 +1347,10 @@ fn pushed_in(
     if now != program {
         return Some(format!("{now} came to the front instead of {program}"));
     }
-    // The same program. A dialog belongs to its window, and closing one window
-    // leaves another. But one that was there all along, or that came up since
-    // the model last looked, is not what it means.
-    let stranger = first || there.contains(&(front.0 as isize)) && desktop::is_up(expected);
+    // The same program. A dialog belongs to its window. But one that was there
+    // all along, or that came up since the model last looked, is not what it
+    // means, even if the one it does mean has closed.
+    let stranger = first || there.contains(&(front.0 as isize));
     (stranger && !desktop::related(front, expected)).then(|| {
         format!(
             "another window of {program} is in front now: {:?}",

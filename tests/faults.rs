@@ -305,6 +305,43 @@ fn a_window_that_closes_under_a_plan_ends_the_plan() {
     );
 }
 
+/// The window behind has a field of the same name. Once the one in front closes,
+/// not one letter of what was meant for it may arrive there.
+#[test]
+#[ignore = "drives the desktop"]
+fn what_was_meant_for_a_closed_window_never_lands_in_the_next_one() {
+    let site = Site::start();
+    let _behind = Browser::open(&site.url("/odd?behind"));
+    let mut tools = Tools::start("");
+    tools.go_to("Odd fields");
+    assert!(
+        !tools
+            .act(json!([{"do": "fill", "fields": {"Notes": "mine"}}]))
+            .failed
+    );
+    let front = Browser::open(&site.url("/odd?front"));
+    std::thread::sleep(Duration::from_millis(1500));
+    tools.see();
+    let closing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(front);
+    });
+    let steps: Vec<Value> = (0..200)
+        .map(|i| json!({"do": "fill", "fields": {"Notes": format!("stray {i}")}}))
+        .collect();
+    let r = tools.act(json!(steps));
+    closing.join().unwrap();
+    assert!(r.failed, "{}", crate_clip(&r.text));
+    std::thread::sleep(Duration::from_millis(300));
+    tools.go_to("Odd fields");
+    assert_eq!(
+        report(&site, &mut tools)["notes"],
+        "mine",
+        "{}",
+        crate_clip(&r.text)
+    );
+}
+
 #[test]
 #[ignore = "drives the desktop"]
 fn no_call_however_mangled_goes_unanswered() {

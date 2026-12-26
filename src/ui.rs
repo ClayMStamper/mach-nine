@@ -318,9 +318,80 @@ struct Told {
     texts: HashSet<String>,
 }
 
+/// How long any window has to say what tabs it has.
+const MOST_FOR_TABS: Duration = Duration::from_millis(1200);
+
+fn lock<T>(shared: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn fetch(
+    cache: &IUIAutomationCacheRequest,
+    root: &IUIAutomationElement,
+    which: &IUIAutomationCondition,
+) -> Result<Vec<(Vec<i32>, Control)>> {
+    let mut out = Vec::new();
+    unsafe {
+        let found = root.FindAllBuildCache(TreeScope_Descendants, which, cache)?;
+        for i in 0..found.Length()? {
+            let element = found.GetElement(i)?;
+            if let Some(control) = read(&element) {
+                out.push((ints(&element, UIA_RuntimeIdPropertyId), control));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The tabs of a window itself, which are not those that a page in it draws.
+fn tabs(uia: &IUIAutomation, cache: &IUIAutomationCacheRequest, window: HWND) -> Vec<Tab> {
+    let find = || unsafe {
+        let root = uia.ElementFromHandle(window)?;
+        let kind = number(UIA_TabItemControlTypeId.0);
+        let which = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind)?;
+        let found = fetch(cache, &root, &which)?;
+        let walker = uia.RawViewWalker()?;
+        let in_page = |control: &Control| {
+            let mut above = control.handle.clone();
+            for _ in 0..12 {
+                let Ok(parent) = walker.GetParentElement(&above) else {
+                    return false;
+                };
+                let kind = parent.CurrentControlType();
+                if kind.is_ok_and(|k| k == UIA_DocumentControlTypeId) {
+                    return true;
+                }
+                above = parent;
+            }
+            false
+        };
+        // Tabs that are level with one another are in the same strip.
+        let mut strips: HashMap<(i32, i32), bool> = HashMap::new();
+        let mut tabs = Vec::new();
+        for (_, control) in found {
+            let level = (control.rect.top, control.rect.bottom);
+            let page = *strips.entry(level).or_insert_with(|| in_page(&control));
+            if !page && !control.name.trim().is_empty() {
+                tabs.push(control);
+            }
+        }
+        Result::Ok(tabs)
+    };
+    let tabs = find().unwrap_or_default().into_iter();
+    tabs.map(|control| Tab {
+        window,
+        name: control.name.clone(),
+        control,
+    })
+    .collect()
+}
+
 pub struct Ui {
     /// A window to read although another is in front. None means the front.
     pub eyes: Option<HWND>,
+    /// The window a step is meant for, and all that were there when its plan
+    /// began. If that window goes away, one of those must not pass for it.
+    pub meant: Option<(HWND, Vec<isize>)>,
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
     wanted: IUIAutomationCondition,
@@ -354,6 +425,8 @@ pub struct Ui {
     page: Option<RECT>,
     /// Tabs found when last looked for, in any window.
     pub tabs_seen: Vec<Tab>,
+    /// Windows that have been asked for their tabs and have not answered yet.
+    unanswered: std::sync::Arc<std::sync::Mutex<HashSet<isize>>>,
     /// Tell only of the page, and nothing of the browser around it.
     pub page_only: bool,
 }
@@ -410,6 +483,7 @@ impl Ui {
             let items = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &item)?;
             Ok(Ui {
                 eyes: None,
+                meant: None,
                 items,
                 uia,
                 cache,
@@ -429,6 +503,7 @@ impl Ui {
                 address: String::new(),
                 page: None,
                 tabs_seen: Vec::new(),
+                unanswered: Default::default(),
                 page_only: false,
             })
         }
@@ -439,6 +514,22 @@ impl Ui {
             .unwrap_or_else(|| unsafe { GetForegroundWindow() })
     }
 
+    /// Whether another window that was there all along has taken the place of
+    /// the one this step is for.
+    pub fn lost(&self) -> bool {
+        self.is_other(self.window())
+    }
+
+    fn is_other(&self, front: HWND) -> bool {
+        let Some((meant, there)) = &self.meant else {
+            return false;
+        };
+        self.eyes.is_none()
+            && front != *meant
+            && there.contains(&(front.0 as isize))
+            && !desktop::related(front, *meant)
+    }
+
     // ------------------------------------------------------------ reading
 
     fn fetch(
@@ -446,17 +537,7 @@ impl Ui {
         root: &IUIAutomationElement,
         which: &IUIAutomationCondition,
     ) -> Result<Vec<(Vec<i32>, Control)>> {
-        let mut out = Vec::new();
-        unsafe {
-            let found = root.FindAllBuildCache(TreeScope_Descendants, which, &self.cache)?;
-            for i in 0..found.Length()? {
-                let element = found.GetElement(i)?;
-                if let Some(control) = read(&element) {
-                    out.push((ints(&element, UIA_RuntimeIdPropertyId), control));
-                }
-            }
-        }
-        Ok(out)
+        fetch(&self.cache, root, which)
     }
 
     /// Everything in the foreground window and the menus it has open.
@@ -471,6 +552,9 @@ impl Ui {
 
     fn gather_now(&self, which: &IUIAutomationCondition) -> (HWND, Vec<(Vec<i32>, Control)>) {
         let window = self.window();
+        if self.is_other(window) {
+            return (window, Vec::new());
+        }
         let mut all = Vec::new();
         let fetch = |root: HWND| {
             let element = unsafe { self.uia.ElementFromHandle(root) };
@@ -1234,85 +1318,65 @@ impl Ui {
                 .any(|e| above[..above.len().min(3)].iter().any(|h| same(e, h)))
         }
     }
-
-    /// The tabs of a window itself, which are not those that a page in it draws.
-    pub fn tabs(&self, window: HWND) -> Vec<Tab> {
-        let find = || unsafe {
-            let root = self.uia.ElementFromHandle(window)?;
-            let kind = number(UIA_TabItemControlTypeId.0);
-            let which = self
-                .uia
-                .CreatePropertyCondition(UIA_ControlTypePropertyId, &kind)?;
-            let found = self.fetch(&root, &which)?;
-            let walker = self.uia.RawViewWalker()?;
-            let in_page = |control: &Control| {
-                let mut above = control.handle.clone();
-                for _ in 0..12 {
-                    let Ok(parent) = walker.GetParentElement(&above) else {
-                        return false;
-                    };
-                    let kind = parent.CurrentControlType();
-                    if kind.is_ok_and(|k| k == UIA_DocumentControlTypeId) {
-                        return true;
-                    }
-                    above = parent;
-                }
-                false
-            };
-            // Tabs that are level with one another are in the same strip.
-            let mut strips: HashMap<(i32, i32), bool> = HashMap::new();
-            let mut tabs = Vec::new();
-            for (_, control) in found {
-                let level = (control.rect.top, control.rect.bottom);
-                let page = *strips.entry(level).or_insert_with(|| in_page(&control));
-                if !page && !control.name.trim().is_empty() {
-                    tabs.push(control);
-                }
-            }
-            Result::Ok(tabs)
-        };
-        let tabs = find().unwrap_or_default().into_iter();
-        tabs.map(|control| Tab {
-            window,
-            name: control.name.clone(),
-            control,
-        })
-        .collect()
-    }
-
     /// The tabs of several windows, asked all at once: most answer at once, and
-    /// one that does not must not hold up the rest.
+    /// one that does not must not hold up the rest. Some never answer at all, and
+    /// keep whoever asked them busy for good. Those are left behind, and not asked
+    /// again for as long as that lasts.
     pub fn tabs_of(&self, windows: &[HWND]) -> Vec<Tab> {
         struct Across<T>(T);
-        // The automation client may be used from any thread, and the rest of
-        // what is shared here is only read.
+        // The automation client may be used from any thread.
         unsafe impl<T> Send for Across<T> {}
-        unsafe impl<T> Sync for Across<T> {}
-        let (ui, all) = (&Across(self), &Across(windows));
-        let next = &std::sync::atomic::AtomicUsize::new(0);
-        let found = &std::sync::Mutex::new(Across(Vec::new()));
-        std::thread::scope(|scope| {
-            for _ in 0..windows.len().min(8) {
-                scope.spawn(move || {
-                    let (ui, all, found) = (&ui, &all, &found);
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(window) = all.0.get(i) else { return };
-                        let start = Instant::now();
-                        let tabs = ui.0.tabs(*window);
-                        if start.elapsed() > Duration::from_millis(250) {
-                            crate::trace::event("slow window", serde_json::json!({
-                                "program": desktop::program(*window), "ms": start.elapsed().as_millis() as u64}));
-                        }
-                        let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
-                        found.0.push((i, tabs));
-                    }
-                });
+        let (tell, told) = std::sync::mpsc::channel();
+        let mut waiting: HashSet<usize> = HashSet::new();
+        for (i, window) in windows.iter().enumerate() {
+            let id = window.0 as isize;
+            if !lock(&self.unanswered).insert(id) {
+                continue;
             }
-        });
-        let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
-        found.0.sort_by_key(|(i, _)| *i);
-        found.0.drain(..).flat_map(|(_, tabs)| tabs).collect()
+            waiting.insert(i);
+            let ours = Across((
+                self.uia.clone(),
+                self.cache.clone(),
+                self.unanswered.clone(),
+                tell.clone(),
+                *window,
+            ));
+            std::thread::spawn(move || {
+                let ours = ours;
+                let Across((uia, cache, unanswered, tell, window)) = ours;
+                let found = tabs(&uia, &cache, window);
+                lock(&unanswered).remove(&id);
+                let _ = tell.send((i, Across(found)));
+            });
+        }
+        drop(tell);
+        let start = Instant::now();
+        let mut found = Vec::new();
+        while !waiting.is_empty() {
+            let left = MOST_FOR_TABS.saturating_sub(start.elapsed());
+            let Ok((i, Across(tabs))) = told.recv_timeout(left) else {
+                break;
+            };
+            waiting.remove(&i);
+            found.push((i, tabs));
+            let ms = start.elapsed().as_millis() as u64;
+            if ms > 250 {
+                let program = desktop::program(windows[i]);
+                crate::trace::event(
+                    "slow window",
+                    serde_json::json!({"program": program, "ms": ms}),
+                );
+            }
+        }
+        for i in waiting {
+            let window = windows[i];
+            crate::trace::event(
+                "window without an answer",
+                serde_json::json!({"program": desktop::program(window), "class": desktop::class(window)}),
+            );
+        }
+        found.sort_by_key(|(i, _)| *i);
+        found.into_iter().flat_map(|(_, tabs)| tabs).collect()
     }
 
     /// What a tab is called now, if it is still there. It may be another page by

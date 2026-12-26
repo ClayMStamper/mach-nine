@@ -356,6 +356,61 @@ fn the_first_look_at_a_new_window_finds_its_page() {
 }
 
 /// The browser around a page asks nothing, though it has a field of its own.
+/// A window that never answers, as of a program that has frozen.
+fn frozen() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                windows::core::w!("Static"),
+                windows::core::w!("Asleep for good"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                40,
+                40,
+                300,
+                120,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        tell.send(window.is_ok()).unwrap();
+        // It has a queue, and nobody will ever look into it.
+        loop {
+            std::thread::park();
+        }
+    });
+    assert!(told.recv().unwrap());
+}
+
+/// One frozen program once kept a search for a tab busy for nine minutes.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_frozen_window_holds_nothing_up() {
+    let site = Site::start();
+    let _browser = Browser::with_tabs(&[site.url("/desk/One/two"), site.url("/desk/Three/four")]);
+    let mut tools = Tools::start("");
+    tools.go_to("Three");
+    frozen();
+    let times: Vec<Duration> = (0..3)
+        .map(|_| {
+            let r = tools.act(json!([{"do": "focus", "text": "zz no such window zz"}]));
+            assert!(r.failed && r.text.contains("Asleep for good"), "{}", r.text);
+            r.took
+        })
+        .collect();
+    println!("{times:?}");
+    assert!(
+        times.iter().all(|t| *t < Duration::from_millis(1900)),
+        "{times:?}"
+    );
+    let r = tools.act(json!([{"do": "focus", "text": "One"}, {"do": "read"}]));
+    assert!(!r.failed, "{}", r.text);
+}
+
 #[test]
 #[ignore = "drives the desktop"]
 fn an_address_bar_is_not_a_question_on_the_page() {
