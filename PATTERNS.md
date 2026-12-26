@@ -385,7 +385,8 @@ already done. That is a bad trade next to "never press Submit twice".
   administrator, stood in front, and Windows would not let anything past it. No list of
   failures had it. Clicking the title bar worked when the refusal was simulated and
   never when it was real: input was being dropped as well. Counting six ways against the
-  real thing gave the answer, a new process, which Windows lets through once.
+  real thing gave the answer: a new process may put its own window in front, once, and
+  whoever is in front may hand it on.
 - **Going to a tab** took 1.6 s, one window after another; asked all at once, with what
   was found remembered, 0.07 s.
 - **One breath got longer.** Six codes from six places: the model now asks for all

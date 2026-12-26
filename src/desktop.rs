@@ -210,12 +210,12 @@ pub fn activate(window: HWND) -> bool {
 
 /// Has a new process bring a window to the front. Windows drops our input while a
 /// program run as administrator is in front, and then refuses us; but it lets
-/// every process that has just begun do this once.
-fn send_someone_new(window: HWND) {
+/// every process that has just begun come to the front once.
+fn send_someone_new(window: HWND) -> i32 {
     let Ok(program) = std::env::current_exe() else {
-        return;
+        return 0;
     };
-    let _ = std::process::Command::new(program)
+    let ended = std::process::Command::new(program)
         .args(["raise", &(window.0 as isize).to_string()])
         .env_remove("MACH9_REFUSED")
         .stdin(std::process::Stdio::null())
@@ -223,12 +223,57 @@ fn send_someone_new(window: HWND) {
         .stderr(std::process::Stdio::null())
         .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
         .status();
+    ended.ok().and_then(|e| e.code()).unwrap_or(0)
 }
 
-/// What that process does.
-pub fn raise(window: &str) {
-    if let Ok(window) = window.parse::<isize>() {
-        activate(HWND(window as *mut _));
+/// What that process does. If even that is refused, it restores a speck of its own,
+/// which makes it the program in front, and that one may hand the front on.
+/// Says which of the two it took, or 0.
+pub fn raise(window: &str) -> i32 {
+    let Ok(window) = window.parse::<isize>() else {
+        return 0;
+    };
+    let window = HWND(window as *mut _);
+    let there = || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(60) {
+            if unsafe { GetForegroundWindow() } == window {
+                return true;
+            }
+            sleep(Duration::from_millis(5));
+        }
+        false
+    };
+    activate(window);
+    if there() {
+        return 1;
+    }
+    unsafe {
+        let style = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU;
+        let (class, name) = (w!("Static"), w!(""));
+        let speck = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class,
+            name,
+            style,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            None,
+            None,
+        );
+        let Ok(speck) = speck else {
+            return 0;
+        };
+        let _ = ShowWindow(speck, SW_SHOWMINIMIZED);
+        let _ = ShowWindow(speck, SW_RESTORE);
+        let _ = SetForegroundWindow(window);
+        let done = there();
+        let _ = DestroyWindow(speck);
+        if done { 2 } else { 0 }
     }
 }
 
@@ -422,9 +467,9 @@ pub fn bring(window: HWND) -> bool {
         // can be seen, so it comes second.
         if start.elapsed() > Duration::from_millis(100 + 500 * around) {
             around += 1;
-            let helped = around % 2 == 1;
-            if helped {
-                send_someone_new(window);
+            let mut helped = -1;
+            if around % 2 == 1 {
+                helped = send_someone_new(window);
             } else {
                 let zoomed = unsafe { IsZoomed(window) }.as_bool();
                 unsafe {

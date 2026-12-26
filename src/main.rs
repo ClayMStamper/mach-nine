@@ -41,7 +41,7 @@ fn main() {
         && act == "raise"
         && window.parse::<isize>().is_ok()
     {
-        return desktop::raise(window);
+        std::process::exit(desktop::raise(window));
     }
     let first = args.first().map(String::as_str);
     let role = first
