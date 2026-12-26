@@ -85,6 +85,8 @@ Five were sent on a hosted job site. What went wrong there:
 | They say it as Claude is closing. **Found** | It is asked once more, with the words | `front`: a_list_takes_directions |
 | It waits for one wording and the site has another: 90 s lost. **Found** | A wait takes several wordings | `bench` |
 | It waits for a button that is there but out of sight: 20 s lost, twice. **Found** | After 4 s, anywhere on the page will do | `bench` |
+| The file field is one pixel wide, for accessibility only, and its button is beside it: "covered", on two forms of five. **Found** | The button is pressed instead, never one that takes a file away | `ground`: a_form_built_like_the_real_one |
+| The star of a required question is a text of its own, so the question was taken to be "*". It could not be answered by name, and a new one could pass unnoticed at Submit. **Found** | The question is what stands before the star | a_star_of_its_own_is_not_the_question, `ground`: a_form_built_like_the_real_one |
 | It gives up after pressing Submit and the reason is lost. **Found** | The reason is in the ledger | `front`: a_list_takes_directions |
 
 ## Known and left

@@ -15,6 +15,8 @@
  .menu{position:absolute;left:0;right:0;top:100%;background:#fff;border:1px solid #888;z-index:5;max-height:170px;overflow:auto}
  [role=option]{padding:8px;cursor:pointer}[role=option].hot{background:#dde}
  .hide{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+ .star::after{content:"*";color:#b00;margin-left:3px}
+ .small{margin:0 0 6px;font-size:14px;color:#555}
  fieldset{border:0;padding:0;margin:20px 0 0}legend{font-weight:600}.err{color:#b00}
 </style></head><body><form id="form" novalidate></form>
 <script>
@@ -51,7 +53,8 @@ function select(key, label, options, changed, before) {
 }
 // Yes and no as plain buttons; which one is chosen is only a colour.
 function yesno(key, label) {
-  const d = add(`<div class="q">${label}</div><button type="button" class="pick">Yes</button><button type="button" class="pick">No</button>`);
+  // On some sites the star is a text of its own, and small print follows it.
+  const d = add(`<div class="q"><label class="${flags.has('starred') ? 'star' : ''}">${label}</label></div>${flags.has('starred') && key === 'sponsor' ? '<p class="small">Such as a visa or a work permit.</p>' : ''}<button type="button" class="pick">Yes</button><button type="button" class="pick">No</button>`);
   for (const b of d.querySelectorAll('button')) b.onclick = () => { state[key] = b.textContent;
     d.querySelectorAll('button').forEach(o => o.classList.toggle('active', o === b)); };
 }
@@ -68,7 +71,8 @@ function listbutton(key, label, options, before) {
 }
 
 text('first', 'First Name', true); text('last', 'Last Name', true); text('email', 'Email', true);
-const resume = add(`<div class="q" id="l-resume">Resume/CV</div><div role="group" aria-labelledby="l-resume"><button type="button">Attach</button><input class="hide" type="file" tabindex="-1" aria-hidden="true"><p id="file"></p></div>`);
+// The field behind the button may be there for accessibility too, one pixel wide.
+const resume = add(flags.has('starred') ? `<div class="q"><label for="cv" class="star">Resume/CV</label></div><div><input class="hide" id="cv" type="file" tabindex="-1" required><button type="button">Upload File</button><p id="file"></p></div>` : `<div class="q" id="l-resume">Resume/CV</div><div role="group" aria-labelledby="l-resume"><button type="button">Attach</button><input class="hide" type="file" tabindex="-1" aria-hidden="true"><p id="file"></p></div>`);
 resume.querySelector('button').onclick = () => resume.querySelector('input').click();
 resume.querySelector('input').onchange = async e => { const f = e.target.files[0]?.name; await wait(400); state.resume = f; document.getElementById('file').textContent = f; };
 let anchor;

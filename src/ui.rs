@@ -162,6 +162,67 @@ fn tail(text: &str) -> &str {
     &text[start.unwrap_or(0)..]
 }
 
+/// A question in plain text, and the buttons that answer it.
+struct Asked {
+    question: String,
+    /// The small print between the two, if there is any.
+    about: String,
+    /// Marked as one that has to be answered.
+    starred: bool,
+    answers: Vec<u32>,
+}
+
+impl Asked {
+    fn asks(&self) -> bool {
+        self.starred || self.question.ends_with(['?', '*'])
+    }
+}
+
+/// A question without the marks at its end, which some leave out.
+fn bare_question(text: &str) -> &str {
+    text.trim_end_matches(['?', '*', ' '])
+}
+
+/// Only their order says what belongs together. The star of a field that has to
+/// be filled in may be a text of its own, and small print may follow it: the
+/// question is what stands before the star.
+fn questions_in(order: &[Line], is_button: impl Fn(u32) -> bool) -> Vec<Asked> {
+    let mut out: Vec<Asked> = Vec::new();
+    let mut asking = false;
+    for line in order {
+        match line {
+            Line::Text(text) => {
+                let open = out.last_mut().filter(|q| asking && q.answers.is_empty());
+                if matches!(text.trim(), "*" | "(required)" | "Required") {
+                    if let Some(last) = open {
+                        last.starred = true;
+                    }
+                    continue;
+                }
+                if let Some(last) = open.filter(|q| q.starred) {
+                    last.about = squash(tail(text));
+                    continue;
+                }
+                out.push(Asked {
+                    question: squash(tail(text)),
+                    about: String::new(),
+                    starred: false,
+                    answers: Vec::new(),
+                });
+                asking = true;
+            }
+            Line::Control(id) => {
+                asking &= is_button(*id);
+                if asking && let Some(last) = out.last_mut() {
+                    last.answers.push(*id);
+                }
+            }
+        }
+    }
+    out.retain(|q| (2..=8).contains(&q.answers.len()));
+    out
+}
+
 /// What a name on the screen turned out to stand for.
 #[derive(Debug, PartialEq)]
 pub enum Named {
@@ -637,8 +698,8 @@ impl Ui {
         for id in listed {
             self.aware.insert(mark(&self.controls[&id]));
         }
-        for (question, _) in self.questions() {
-            self.aware.insert(mark_of("question", &question));
+        for asked in self.questions() {
+            self.aware.insert(mark_of("question", &asked.question));
         }
         self.told = Some(Told {
             window: reading.window,
@@ -704,26 +765,39 @@ impl Ui {
 
     /// Questions asked in plain text, each with the buttons that answer it.
     /// Nothing but their order on the page says that they belong together.
-    fn questions(&self) -> Vec<(String, Vec<u32>)> {
-        let mut out: Vec<(String, Vec<u32>)> = Vec::new();
-        let mut asking = false;
-        for line in &self.order {
-            match line {
-                Line::Text(text) => {
-                    out.push((squash(tail(text)), Vec::new()));
-                    asking = true;
-                }
-                Line::Control(id) => {
-                    let c = &self.controls[id];
-                    asking &= c.kind == "button" && !FRAME.contains(&squash(&c.name).as_str());
-                    if asking && let Some((_, answers)) = out.last_mut() {
-                        answers.push(*id);
-                    }
-                }
-            }
+    fn questions(&self) -> Vec<Asked> {
+        questions_in(&self.order, |id| {
+            let c = &self.controls[&id];
+            c.kind == "button" && !FRAME.contains(&squash(&c.name).as_str())
+        })
+    }
+
+    /// The button to press for a file, when this is the invisible field behind
+    /// it. Such a field is there for the page alone: a click never reaches it.
+    pub fn button_behind(&self, id: u32) -> Option<u32> {
+        let field = self.controls.get(&id)?;
+        let size = |c: &Control| (c.rect.right - c.rect.left).min(c.rect.bottom - c.rect.top);
+        if size(field) > 4 {
+            return None;
         }
-        out.retain(|(_, answers)| (2..=8).contains(&answers.len()));
-        out
+        let after = self.order.iter().skip(self.place_of(id) + 1);
+        let controls = after.filter_map(|line| match line {
+            Line::Control(id) => Some(*id),
+            Line::Text(_) => None,
+        });
+        // The next few only, and never one that takes a file away.
+        controls.take(3).find(|id| {
+            let c = &self.controls[id];
+            let name = squash(&c.name);
+            let says = |words: &[&str]| words.iter().any(|w| name.contains(w));
+            c.kind == "button"
+                && size(c) > 4
+                && (c.rect.top - field.rect.top).abs() < 300
+                && says(&[
+                    "upload", "attach", "choose", "browse", "select", "replace", "add",
+                ])
+                && !says(&["delete", "remove", "autofill"])
+        })
     }
 
     /// Finds what a name stands for in the latest reading. A name that fits two
@@ -758,10 +832,12 @@ impl Ui {
         }
         let wanted = tail(&name);
         let mut asked = self.questions();
-        asked.retain(|(q, _)| !wanted.is_empty() && q == wanted);
+        let wanted = bare_question(wanted);
+        let is_it = |q: &str| bare_question(q) == wanted;
+        asked.retain(|q| !wanted.is_empty() && (is_it(&q.question) || is_it(&q.about)));
         match asked.len() {
             0 => Named::Nothing,
-            1 => Named::Question(asked.remove(0).1),
+            1 => Named::Question(asked.remove(0).answers),
             _ => Named::Several,
         }
     }
@@ -774,7 +850,7 @@ impl Ui {
             return Some(own.clone());
         }
         let mut asked = self.questions().into_iter();
-        if let Some((question, _)) = asked.find(|(_, answers)| answers.contains(&id)) {
+        if let Some(Asked { question, .. }) = asked.find(|q| q.answers.contains(&id)) {
             return matches!(self.named(&question), Named::Question(_)).then_some(question);
         }
         // One of the choices of a question that is a group.
@@ -793,7 +869,7 @@ impl Ui {
     pub fn is_answer(&self, id: u32) -> bool {
         self.questions()
             .iter()
-            .any(|(question, answers)| question.ends_with(['?', '*']) && answers.contains(&id))
+            .any(|q| q.asks() && q.answers.contains(&id))
     }
 
     /// How far down the page a control or an answer is.
@@ -817,7 +893,7 @@ impl Ui {
     pub fn has_answered(&mut self, id: u32) {
         self.answered.insert(id);
         let mut asked = self.questions().into_iter();
-        if let Some((question, _)) = asked.find(|(_, answers)| answers.contains(&id)) {
+        if let Some(Asked { question, .. }) = asked.find(|q| q.answers.contains(&id)) {
             self.aware.insert(mark_of("question", &question));
         }
     }
@@ -843,8 +919,11 @@ impl Ui {
                 out.push(format!("[{id}] {}", c.describe(false)));
             }
         }
-        for (question, answers) in self.questions() {
-            let asks = question.ends_with(['?', '*']);
+        for asked in self.questions() {
+            let asks = asked.asks();
+            let Asked {
+                question, answers, ..
+            } = asked;
             if asks && !self.aware.contains(&mark_of("question", &question)) {
                 out.push(format!("{question:?} {answers:?}"));
             }
@@ -1043,6 +1122,13 @@ impl Ui {
                 .and_then(|e| e.CurrentName())
         };
         let under = under.map(|n| text_of(&n)).unwrap_or_default();
+        let r = control.rect;
+        // Sizes and places only: enough to tell why, and nothing of what it says.
+        crate::trace::event(
+            "aimed in vain",
+            serde_json::json!({"kind": control.kind, "wide": r.right - r.left, "high": r.bottom - r.top,
+                "at": [x, y], "proofs": proofs}),
+        );
         if crate::trace::may_record(self.window().0 as isize) {
             crate::trace::event("covered", self.who_is_at(&control, x, y));
             crate::trace::event("aim", serde_json::json!(history));
@@ -1760,6 +1846,56 @@ mod tests {
         assert_eq!(out.lines().count() + count(kept), lines.len());
         // With room for all, nothing changes.
         assert_eq!(count(within(&lines, 100_000).1), 0);
+    }
+
+    #[test]
+    fn a_star_of_its_own_is_not_the_question() {
+        let text = |t: &str| Line::Text(t.into());
+        // As a hosted form tells it: label, star, small print, buttons.
+        let order = [
+            text("Are you legally authorized to work in the United States?"),
+            text("*"),
+            Line::Control(1),
+            Line::Control(2),
+            text("Prior employment here"),
+            text("*"),
+            text("Have you worked for us in the last 10 years?"),
+            Line::Control(3),
+            Line::Control(4),
+            text("Location"),
+            text("*"),
+            text("City and state"),
+            Line::Control(50),
+            text("Old style question? *"),
+            Line::Control(5),
+            Line::Control(6),
+            text("Note"),
+            text("Do you like tea?"),
+            Line::Control(7),
+            Line::Control(8),
+        ];
+        let asked = questions_in(&order, |id| id < 50);
+        let short: Vec<(&str, bool, &[u32])> = asked
+            .iter()
+            .map(|q| (q.question.as_str(), q.asks(), &q.answers[..]))
+            .collect();
+        assert_eq!(
+            short,
+            [
+                (
+                    "are you legally authorized to work in the united states?",
+                    true,
+                    &[1, 2][..]
+                ),
+                ("prior employment here", true, &[3, 4]),
+                ("old style question? *", true, &[5, 6]),
+                ("do you like tea?", true, &[7, 8]),
+            ]
+        );
+        assert_eq!(
+            asked[1].about,
+            "have you worked for us in the last 10 years?"
+        );
     }
 
     #[test]

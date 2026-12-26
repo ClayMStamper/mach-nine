@@ -582,6 +582,7 @@ fn attach(ui: &mut Ui, id: u32, label: &str, path: &str) -> Outcome {
     if !file.is_file() {
         return Err(format!("{label}: there is no file {path:?}"));
     }
+    let id = ui.button_behind(id).unwrap_or(id);
     let (x, y) = ui.aim(id)?;
     let page = unsafe { GetForegroundWindow() };
     desktop::move_to(x, y, Duration::ZERO);

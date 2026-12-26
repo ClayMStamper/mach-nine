@@ -426,3 +426,11 @@ for something nobody watches. Conflict: a loop is fast because each round is alo
 planned early, and a correction has to reach rounds that are planned already. So a word is
 said once and goes to three places: the round at work, the one ahead, and the tasks not yet
 given. Nothing final passes a round that has not read it.
+
+Half of the time went on waiting for what would never come: 150 of 308 seconds, in four
+waits. Thinking was not the cost, and neither was the hand. **A wait is a guess about
+somebody else's words**, so it now takes several, and looks beyond what is in sight.
+
+The practice form had been built from what hosted forms are said to be like. Looking at one
+took two minutes and explained both refusals: a field of one pixel, and a star that is a
+text of its own. The practice form has both now. A mock is worth what was looked at to make it.

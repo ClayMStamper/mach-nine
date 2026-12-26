@@ -721,6 +721,31 @@ fn modern_by_name(tools: &Tools) -> Value {
         "Gender": "Decline To Self Identify", "Email me about other openings": false})
 }
 
+/// What the first real applications tripped over: a file field of one pixel with
+/// its button beside it, and a star that is a text of its own.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_form_built_like_the_real_one_goes_through_in_one_breath() {
+    let (site, _browser, mut tools) = at_modern("?starred");
+    let view = tools.see().text;
+    println!("{view}");
+    let file = view
+        .lines()
+        .find(|l| l.contains("Resume/CV") && l.trim_start().starts_with('['))
+        .unwrap_or_else(|| panic!("no file field in:\n{view}"));
+    let file = file.trim_start()[1..].split(']').next().unwrap();
+    let mut fields = modern_by_name(&tools);
+    let fields = fields.as_object_mut().unwrap();
+    let resume = fields.remove("Resume/CV").unwrap();
+    fields.insert(file.to_string(), resume);
+    let r = tools.act(json!([{"do": "fill", "fields": fields},
+        {"do": "click", "el": "Submit Application"}, {"do": "wait", "text": "successfully submitted | Thank you for applying"},
+        {"do": "finish", "status": "done", "text": "Thank you for applying"}]));
+    println!("in {:?}: {}", r.took, r.text);
+    assert!(!r.failed, "{}", r.text);
+    assert_eq!(site.received()[0].1, modern_expected());
+}
+
 #[test]
 #[ignore = "drives the desktop"]
 fn a_whole_form_goes_through_by_name_in_one_breath_and_leaves_a_path() {
