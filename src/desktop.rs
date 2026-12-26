@@ -216,6 +216,9 @@ pub fn open(target: &str) -> Result<(), String> {
         (window, title(window))
     };
     let before = look();
+    // If the Claude app is in front already, its window need not change at all.
+    let there = target.starts_with("claude:") && program(before.0).eq_ignore_ascii_case("claude");
+    let most = Duration::from_millis(if there { 700 } else { 4000 });
     let result = unsafe {
         ShellExecuteW(
             None,
@@ -230,7 +233,7 @@ pub fn open(target: &str) -> Result<(), String> {
         return Err(format!("Windows could not open {target:?}"));
     }
     let start = Instant::now();
-    while look() == before && start.elapsed() < Duration::from_secs(4) {
+    while look() == before && start.elapsed() < most {
         sleep(Duration::from_millis(30));
     }
     Ok(())

@@ -173,6 +173,9 @@ pub struct Ui {
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
     wanted: IUIAutomationCondition,
+    /// The same, but only what is on screen now. A long chat has thousands of
+    /// controls scrolled out of sight.
+    in_sight: IUIAutomationCondition,
     numbers: HashMap<Vec<i32>, u32>,
     /// What is on screen now, by number.
     pub controls: HashMap<u32, Control>,
@@ -223,10 +226,14 @@ impl Ui {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let wanted = uia.CreateOrConditionFromNativeArray(&conditions)?;
+            let shown =
+                uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
+            let in_sight = uia.CreateAndCondition(&wanted, &shown)?;
             Ok(Ui {
                 uia,
                 cache,
                 wanted,
+                in_sight,
                 numbers: HashMap::new(),
                 controls: HashMap::new(),
                 known: HashMap::new(),
@@ -239,10 +246,14 @@ impl Ui {
 
     // ------------------------------------------------------------ reading
 
-    fn fetch(&self, root: &IUIAutomationElement) -> Result<Vec<(Vec<i32>, Control)>> {
+    fn fetch(
+        &self,
+        root: &IUIAutomationElement,
+        which: &IUIAutomationCondition,
+    ) -> Result<Vec<(Vec<i32>, Control)>> {
         let mut out = Vec::new();
         unsafe {
-            let found = root.FindAllBuildCache(TreeScope_Descendants, &self.wanted, &self.cache)?;
+            let found = root.FindAllBuildCache(TreeScope_Descendants, which, &self.cache)?;
             for i in 0..found.Length()? {
                 let element = found.GetElement(i)?;
                 if let Some(control) = read(&element) {
@@ -255,15 +266,22 @@ impl Ui {
 
     /// Everything in the foreground window and the menus it has open.
     fn gather(&self) -> (HWND, Vec<(Vec<i32>, Control)>) {
-        crate::trace::time("gather", || self.gather_now())
+        crate::trace::time("gather", || self.gather_now(&self.wanted))
     }
 
-    fn gather_now(&self) -> (HWND, Vec<(Vec<i32>, Control)>) {
+    /// Only what is on screen, which is all that waiting needs.
+    fn glance(&self) -> (HWND, Vec<(Vec<i32>, Control)>) {
+        crate::trace::time("glance", || self.gather_now(&self.in_sight))
+    }
+
+    fn gather_now(&self, which: &IUIAutomationCondition) -> (HWND, Vec<(Vec<i32>, Control)>) {
         let window = unsafe { GetForegroundWindow() };
         let mut all = Vec::new();
         let fetch = |root: HWND| {
             let element = unsafe { self.uia.ElementFromHandle(root) };
-            element.and_then(|e| self.fetch(&e)).unwrap_or_default()
+            element
+                .and_then(|e| self.fetch(&e, which))
+                .unwrap_or_default()
         };
         // In the middle of a redraw Windows may answer with nothing at all.
         // That is a failure to look, not an empty screen.
@@ -532,7 +550,7 @@ impl Ui {
     pub fn shows(&mut self, wanted: &str) -> bool {
         let wanted = squash(wanted);
         let mut all = String::new();
-        for (_, c) in self.gather().1 {
+        for (_, c) in self.glance().1 {
             if c.visible {
                 all += &c.name;
                 all.push(' ');
@@ -551,7 +569,7 @@ impl Ui {
         let start = Instant::now();
         let mut last = None;
         while start.elapsed() < most && keep_going() {
-            let (window, all) = self.gather();
+            let (window, all) = self.glance();
             let mut hash = DefaultHasher::new();
             (window.0 as isize).hash(&mut hash);
             let mut busy = false;
@@ -734,7 +752,7 @@ impl Ui {
 
     /// Choices inside a named group, for "answer this question with Yes".
     pub fn choices(&self, group: &Control) -> Vec<Control> {
-        self.fetch(&group.handle)
+        self.fetch(&group.handle, &self.wanted)
             .unwrap_or_default()
             .into_iter()
             .map(|(_, c)| c)
@@ -745,7 +763,7 @@ impl Ui {
     /// The pieces of a field made of several, such as a date.
     pub fn parts(&self, field: &Control) -> Vec<Control> {
         let pieces = self
-            .fetch(&field.handle)
+            .fetch(&field.handle, &self.wanted)
             .unwrap_or_default()
             .into_iter()
             .map(|(_, c)| c);
@@ -754,7 +772,7 @@ impl Ui {
 
     /// Options currently offered by any open list.
     pub fn options(&self) -> Vec<Control> {
-        self.gather()
+        self.glance()
             .1
             .into_iter()
             .map(|(_, c)| c)
