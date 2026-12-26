@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Practice chat</title>
+<style>body{font:16px system-ui;margin:24px}#box{border:1px solid #888;min-height:60px;padding:10px}</style></head><body>
+<h1>Practice chat</h1><div id="log" aria-live="polite"></div>
+<div id="box" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message"></div><button id="send">Send message</button><button id="stop" hidden>Stop response</button>
+<script>
+const box = document.getElementById('box'), log = document.getElementById('log'), stop = document.getElementById('stop');
+async function send() { const text = box.innerText.trim(); if (!text) return; box.textContent = '';
+  await fetch('/submit/chat', {method: 'POST', body: JSON.stringify({text})});
+  await new Promise(r => setTimeout(r, 400)); stop.hidden = false; const p = document.createElement('p'); log.append(p);
+  for (const w of 'All of the queued work is now finished'.split(' ')) { await new Promise(r => setTimeout(r, 300)); p.textContent += w + ' '; }
+  stop.hidden = true; }
+box.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+document.getElementById('send').onclick = send;
+</script></body></html>

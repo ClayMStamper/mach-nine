@@ -1,5 +1,5 @@
-//! Click-through drawings on top of the desktop: the "driving" banner and the
-//! ring that points something out. Both are left out of screenshots.
+//! What Mach Nine itself puts on screen: the "driving" banner, the ring that
+//! points something out, and the question it asks before a risky step.
 
 use std::sync::Once;
 use std::sync::mpsc;
@@ -10,6 +10,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -158,4 +159,77 @@ pub fn ring(x: i32, y: i32, text: &str, lifetime: Duration) -> Overlay {
             caption(&text, x, y + RADIUS + 8);
         }
     })
+}
+
+// ---------------------------------------------------------------- asking
+
+#[derive(PartialEq, Clone, Copy, Debug)]
+pub enum Answer {
+    Once,
+    Always,
+    No,
+    /// Nobody answered in time.
+    Nobody,
+}
+
+/// Asks the user. The model cannot answer: its only hand is this program,
+/// which is busy waiting here. `No` is the default, and Esc means no.
+pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> Answer {
+    const ONCE: i32 = 101;
+    const ALWAYS: i32 = 102;
+    const NO: i32 = 2; // IDCANCEL
+
+    unsafe extern "system" fn tick(
+        window: HWND,
+        message: u32,
+        elapsed: WPARAM,
+        _: LPARAM,
+        limit: isize,
+    ) -> windows::core::HRESULT {
+        if message == TDN_CREATED.0 as u32 {
+            unsafe {
+                let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                let _ = SetForegroundWindow(window);
+            }
+        }
+        if message == TDN_TIMER.0 as u32 && limit > 0 && elapsed.0 as isize >= limit * 1000 {
+            unsafe {
+                let _ = PostMessageW(Some(window), TDM_CLICK_BUTTON.0 as u32, WPARAM(2), LPARAM(0));
+            }
+        }
+        windows::core::HRESULT(0)
+    }
+
+    let (question, detail) = (HSTRING::from(question), HSTRING::from(detail));
+    let always = always.map(|a| HSTRING::from(format!("Always allow this\n{a}")));
+    let mut buttons = vec![TASKDIALOG_BUTTON { nButtonID: ONCE, pszButtonText: w!("Allow once") }];
+    if let Some(always) = &always {
+        buttons.push(TASKDIALOG_BUTTON { nButtonID: ALWAYS, pszButtonText: PCWSTR(always.as_ptr()) });
+    }
+    buttons.push(TASKDIALOG_BUTTON { nButtonID: NO, pszButtonText: w!("Do not allow") });
+    let config = TASKDIALOGCONFIG {
+        cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+        dwFlags: TDF_CALLBACK_TIMER | TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION,
+        pszWindowTitle: w!("Mach Nine"),
+        Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: TD_WARNING_ICON },
+        pszMainInstruction: PCWSTR(question.as_ptr()),
+        pszContent: PCWSTR(detail.as_ptr()),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: NO,
+        pfCallback: Some(tick),
+        lpCallbackData: seconds as isize,
+        ..Default::default()
+    };
+    let start = std::time::Instant::now();
+    let mut pressed = NO;
+    unsafe {
+        let _ = TaskDialogIndirect(&config, Some(&mut pressed), None, None);
+    }
+    match pressed {
+        ONCE => Answer::Once,
+        ALWAYS => Answer::Always,
+        _ if seconds > 0 && start.elapsed().as_secs() >= seconds as u64 => Answer::Nobody,
+        _ => Answer::No,
+    }
 }

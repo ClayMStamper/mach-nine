@@ -1,4 +1,4 @@
-//! The Windows desktop: pixels, UI elements, input and windows.
+//! The Windows desktop: pixels, input and windows.
 
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -6,16 +6,18 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::UI::Accessibility::*;
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, KEY_READ, RegCloseKey, RegOpenKeyExW};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 /// Widest screenshot sent to the model. Bigger costs tokens and time.
 const MAX_WIDTH: i32 = 1366;
-const MAX_ELEMENTS: usize = 150;
 
 // ---------------------------------------------------------------- pixels
 
@@ -106,15 +108,15 @@ pub fn screenshot(rect: RECT) -> Vec<u8> {
     jpeg
 }
 
-/// Watches the screen locally until it stops changing, so the model is only
-/// shown finished frames and nobody sleeps longer than needed.
-pub fn settle(max: Duration) {
+/// Watches the screen locally until it has been still for `quiet`, so nobody
+/// sleeps longer than needed. Gives up waiting after `most`.
+pub fn settle(quiet: Duration, most: Duration) {
     let rect = monitor();
     let start = Instant::now();
     let mut last = grab(rect, 96, 54);
-    let mut quiet = 0;
-    while start.elapsed() < max && quiet < 2 {
-        sleep(Duration::from_millis(50));
+    let mut still_since = Instant::now();
+    while start.elapsed() < most && still_since.elapsed() < quiet {
+        sleep(Duration::from_millis(16));
         let next = grab(rect, 96, 54);
         let changed = last
             .chunks(4)
@@ -122,148 +124,10 @@ pub fn settle(max: Duration) {
             .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 12))
             .count();
         // A few pixels is a blinking caret, not an animation.
-        quiet = if changed <= 5 { quiet + 1 } else { 0 };
+        if changed > 5 {
+            still_since = Instant::now();
+        }
         last = next;
-    }
-}
-
-// ---------------------------------------------------------------- elements
-
-pub struct Element {
-    pub kind: &'static str,
-    pub name: String,
-    pub value: String,
-    /// Centre, in screen pixels.
-    pub x: i32,
-    pub y: i32,
-}
-
-#[allow(non_upper_case_globals)] // Windows names its constants this way
-fn kind(control: UIA_CONTROLTYPE_ID) -> Option<&'static str> {
-    Some(match control {
-        UIA_ButtonControlTypeId | UIA_SplitButtonControlTypeId => "button",
-        UIA_CheckBoxControlTypeId => "checkbox",
-        UIA_ComboBoxControlTypeId => "combobox",
-        UIA_EditControlTypeId => "edit",
-        UIA_HyperlinkControlTypeId => "link",
-        UIA_ListItemControlTypeId | UIA_DataItemControlTypeId => "item",
-        UIA_MenuItemControlTypeId => "menuitem",
-        UIA_RadioButtonControlTypeId => "radio",
-        UIA_TabItemControlTypeId => "tab",
-        UIA_TreeItemControlTypeId => "treeitem",
-        UIA_DocumentControlTypeId => "document",
-        UIA_SliderControlTypeId => "slider",
-        UIA_TextControlTypeId => "text",
-        _ => return None,
-    })
-}
-
-/// The accessibility tree: what is on screen as text, which is far quicker
-/// for a model to read than pixels.
-pub struct Ui(IUIAutomation);
-
-impl Ui {
-    pub fn new() -> Result<Self> {
-        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map(Ui) }
-    }
-
-    /// Visible controls of the foreground window.
-    pub fn elements(&self, on: RECT) -> Vec<Element> {
-        self.try_elements(on).unwrap_or_default()
-    }
-
-    fn try_elements(&self, on: RECT) -> Result<Vec<Element>> {
-        let mut out = Vec::new();
-        unsafe {
-            let cache = self.0.CreateCacheRequest()?;
-            for property in [
-                UIA_NamePropertyId,
-                UIA_ControlTypePropertyId,
-                UIA_BoundingRectanglePropertyId,
-                UIA_IsOffscreenPropertyId,
-                UIA_IsPasswordPropertyId,
-                UIA_ValueValuePropertyId,
-            ] {
-                cache.AddProperty(property)?;
-            }
-            cache.AddPattern(UIA_ValuePatternId)?;
-            let root = self.0.ElementFromHandle(GetForegroundWindow())?;
-            let found = root.FindAllBuildCache(
-                TreeScope_Descendants,
-                &self.0.ControlViewCondition()?,
-                &cache,
-            )?;
-            for i in 0..found.Length()? {
-                let element = found.GetElement(i)?;
-                let Some(kind) = kind(element.CachedControlType()?) else {
-                    continue;
-                };
-                if element.CachedIsOffscreen()?.as_bool() {
-                    continue;
-                }
-                let r = element.CachedBoundingRectangle()?;
-                let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-                if r.right <= r.left || x < on.left || x >= on.right || y < on.top || y >= on.bottom
-                {
-                    continue;
-                }
-                let name = clip(&String::from_utf16_lossy(
-                    &element.CachedName().unwrap_or_default(),
-                ));
-                let value = if element.CachedIsPassword()?.as_bool() {
-                    "(password, hidden)".to_string()
-                } else {
-                    element
-                        .GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                        .and_then(|p| p.CachedValue())
-                        .map(|v| clip(&String::from_utf16_lossy(&v)))
-                        .unwrap_or_default()
-                };
-                let worth_listing = !name.is_empty()
-                    || !value.is_empty()
-                    || matches!(kind, "edit" | "document" | "combobox" | "checkbox");
-                if worth_listing {
-                    out.push(Element {
-                        kind,
-                        name,
-                        value,
-                        x,
-                        y,
-                    });
-                }
-            }
-        }
-        if out.len() > MAX_ELEMENTS {
-            out.retain(|e| e.kind != "text");
-            out.truncate(MAX_ELEMENTS);
-        }
-        Ok(out)
-    }
-
-    /// Kind and name of the control under a point.
-    pub fn at(&self, x: i32, y: i32) -> Option<(&'static str, String)> {
-        unsafe {
-            let element = self.0.ElementFromPoint(POINT { x, y }).ok()?;
-            let kind = kind(element.CurrentControlType().ok()?)?;
-            Some((kind, String::from_utf16_lossy(&element.CurrentName().ok()?)))
-        }
-    }
-
-    pub fn password_focused(&self) -> bool {
-        unsafe {
-            self.0
-                .GetFocusedElement()
-                .and_then(|e| e.CurrentIsPassword())
-                .is_ok_and(|p| p.as_bool())
-        }
-    }
-}
-
-fn clip(text: &str) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match flat.char_indices().nth(100) {
-        Some((end, _)) => format!("{}…", &flat[..end]),
-        None => flat,
     }
 }
 
@@ -310,7 +174,7 @@ pub fn activate(window: HWND) {
     }
 }
 
-pub fn focus(query: &str) -> std::result::Result<(), String> {
+pub fn focus(query: &str) -> Result<(), String> {
     let query = query.to_lowercase();
     let (window, _) = windows()
         .into_iter()
@@ -320,14 +184,19 @@ pub fn focus(query: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// Launches an app, file or URL the way the Run box would, then waits for it.
-pub fn open(target: &str) -> std::result::Result<(), String> {
-    let before = unsafe { GetForegroundWindow() };
+/// Launches an app, file or address the way the Run box would, then waits for it.
+pub fn open(target: &str) -> Result<(), String> {
+    let target = in_its_own_app(target);
+    let look = || {
+        let window = unsafe { GetForegroundWindow() };
+        (window, title(window))
+    };
+    let before = look();
     let result = unsafe {
         ShellExecuteW(
             None,
             w!("open"),
-            &HSTRING::from(target),
+            &HSTRING::from(target.as_str()),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
@@ -337,10 +206,82 @@ pub fn open(target: &str) -> std::result::Result<(), String> {
         return Err(format!("Windows could not open {target:?}"));
     }
     let start = Instant::now();
-    while unsafe { GetForegroundWindow() } == before && start.elapsed() < Duration::from_secs(5) {
-        sleep(Duration::from_millis(50));
+    while look() == before && start.elapsed() < Duration::from_secs(4) {
+        sleep(Duration::from_millis(30));
     }
     Ok(())
+}
+
+/// Claude's own links belong in the Claude app when it is installed.
+fn in_its_own_app(target: &str) -> String {
+    match target.strip_prefix("https://claude.ai/") {
+        Some(rest) if handles_links("claude") => format!("claude://claude.ai/{rest}"),
+        _ => target.to_string(),
+    }
+}
+
+fn handles_links(scheme: &str) -> bool {
+    let mut key = HKEY::default();
+    unsafe {
+        let found = RegOpenKeyExW(
+            HKEY_CLASSES_ROOT,
+            &HSTRING::from(format!(r"{scheme}\shell\open\command")),
+            None,
+            KEY_READ,
+            &mut key,
+        )
+        .is_ok();
+        if found {
+            let _ = RegCloseKey(key);
+        }
+        found
+    }
+}
+
+/// File name of the program that owns a window, without `.exe`.
+pub fn program(window: HWND) -> String {
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(window, Some(&mut id));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) else {
+            return "unknown".into();
+        };
+        let mut buffer = [0u16; 512];
+        let mut length = buffer.len() as u32;
+        let path = PWSTR(buffer.as_mut_ptr());
+        let _ = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path, &mut length);
+        let _ = CloseHandle(process);
+        let path = String::from_utf16_lossy(&buffer[..length as usize]).to_lowercase();
+        path.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe").to_string()
+    }
+}
+
+pub fn class(window: HWND) -> String {
+    let mut buffer = [0u16; 64];
+    let length = unsafe { GetClassNameW(window, &mut buffer) };
+    String::from_utf16_lossy(&buffer[..length.max(0) as usize])
+}
+
+/// Menus and other small windows that belong to a window but sit outside it.
+pub fn popups(owner: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn each(window: HWND, list: LPARAM) -> BOOL {
+        unsafe {
+            let (owner, list) = &mut *(list.0 as *mut (HWND, Vec<HWND>));
+            let owned = GetWindow(window, GW_OWNER).is_ok_and(|o| o == *owner);
+            if IsWindowVisible(window).as_bool()
+                && window != *owner
+                && (owned || class(window) == "#32768")
+            {
+                list.push(window);
+            }
+        }
+        BOOL(1)
+    }
+    let mut state = (owner, Vec::new());
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&raw mut state as isize));
+    }
+    state.1
 }
 
 // ---------------------------------------------------------------- input
@@ -427,7 +368,7 @@ pub fn click(right: bool, times: u32) {
     };
     for _ in 0..times {
         send(&[mouse(down, 0, 0, 0), mouse(up, 0, 0, 0)]);
-        sleep(Duration::from_millis(20));
+        sleep(Duration::from_millis(10));
     }
 }
 
@@ -456,7 +397,11 @@ pub fn type_text(text: &str, keep_going: impl Fn() -> bool) {
             sleep(Duration::from_millis(4));
         }
         let key = match unit {
-            10 => Some(VK_RETURN),
+            // Shift+Enter: a new line that never sends or submits anything.
+            10 => {
+                let _ = press("shift+enter");
+                continue;
+            }
             9 => Some(VK_TAB),
             _ => None,
         };
@@ -514,12 +459,12 @@ fn parse_key(name: &str) -> Option<VIRTUAL_KEY> {
 }
 
 /// Presses a combination such as `ctrl+shift+t`.
-pub fn press(combo: &str) -> std::result::Result<(), String> {
+pub fn press(combo: &str) -> Result<(), String> {
     let keys = combo
         .to_lowercase()
         .split('+')
         .map(|k| parse_key(k.trim()).ok_or_else(|| format!("unknown key {k:?} in {combo:?}")))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
     let flags = |key: VIRTUAL_KEY| {
         let extended = [
             VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_INSERT,

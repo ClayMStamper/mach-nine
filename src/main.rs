@@ -7,9 +7,13 @@
 compile_error!("Mach Nine only runs on Windows.");
 
 mod desktop;
+mod form;
 mod front;
+mod home;
 mod mcp;
 mod overlay;
+mod trace;
+mod ui;
 
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
