@@ -8,6 +8,13 @@ description: Drive the user's real Windows desktop with Mach Nine, the `mach9` c
 `mach9` starts a second Claude that uses the real mouse and keyboard. Its guide comes with
 the program, so that it always fits the installed version.
 
+**First, before you ask, read or prepare anything: do you have a shell on the user's own
+Windows PC?** If you have none, or it is Linux or a sandbox that only shares their files, as
+in a chat or Cowork session, you cannot start Mach Nine. Say that at once and stop: "Mach
+Nine has to be started from Claude Code. In the Claude desktop app, open the **Code** tab,
+start a new session on this PC in your project folder, and send the same request there." Do
+not type into a terminal by screen control, and do not do the clicking yourself instead.
+
 1. Run `mach9 --version`. It must be 0.6.0 or later. On an older one, stop and ask the user
    to update it. **Do not try other words on it: anything that is not an option is a task,
    and starts moving the mouse at once.**

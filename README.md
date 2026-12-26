@@ -61,7 +61,9 @@ repository, once:
 Copy-Item -Recurse -Force skills\mach-nine "$HOME\.claude\skills\"
 ```
 
-Then, in a new session: "Use Mach Nine to apply to these jobs".
+Then, in a new session **in the Code tab** of the Claude app, or in `claude` in a terminal:
+"Use Mach Nine to apply to these jobs". An ordinary chat or a Cowork session cannot start
+it: their commands do not run on your PC.
 
 ## Loops
 

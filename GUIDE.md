@@ -8,6 +8,23 @@ keyboard. You start it, wait, and read what it prints. **It knows nothing of you
 conversation.** What it needs has to be in the task, in the list, or in the `.md`
 files in `~/.mach9`, which it is told every time.
 
+## First: can you start it?
+
+You need a shell **on the user's own Windows PC**. Before you collect or prepare anything,
+run `mach9 --version` there.
+
+If you have no shell, or yours is Linux or a sandbox that only shares the user's files
+(a chat or Cowork session usually is), you cannot start it. Say so in your first reply, and
+do not go on. Clicking or typing into a terminal with screen control is blocked, and is no
+way round. Tell the user:
+
+> Mach Nine has to be started from Claude Code. In the Claude desktop app, open the
+> **Code** tab, start a new session on this PC in your project folder, and send me the
+> same request there.
+
+Nor should you do the clicking yourself with screen control: `mach9` does all of it, and two
+pilots get in each other's way.
+
 ## Rules
 
 1. **Ask before the first run.** Say what it will do and that the user must keep off

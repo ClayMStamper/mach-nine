@@ -413,3 +413,8 @@ asked for them. One had them for one country and not another, and held that job 
 found an application that might have been sent, and did not send it again. Watching them
 still changed the guide: one had made a second list for its trial, and with it a second
 ledger, which is how a job gets sent twice.
+
+The first real attempt never began. It was made in a session whose commands run in a
+sandbox: it could read the files, look at the screen, and prepare everything, but not start
+a program on the PC, and said so only at the end. The first line of the guide is now a
+question: can you start it at all?
