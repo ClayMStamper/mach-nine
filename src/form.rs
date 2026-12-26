@@ -161,16 +161,34 @@ fn switch(ui: &mut Ui, id: u32, label: &str, text: &str) -> Outcome {
 
 /// The one option that is meant, or none if that is not certain.
 fn pick<'a>(options: &'a [Control], text: &str) -> Option<&'a Control> {
+    let names: Vec<&str> = options.iter().map(|o| o.name.as_str()).collect();
+    meant(&names, text).map(|i| &options[i])
+}
+
+fn meant(names: &[&str], text: &str) -> Option<usize> {
     let wanted = squash(text);
-    let exact: Vec<&Control> = options.iter().filter(|o| squash(&o.name) == wanted).collect();
-    if let Some(first) = exact.first() {
-        return Some(first);
+    let only = |fits: &dyn Fn(&str) -> bool| {
+        let mut found = (0..names.len()).filter(|&i| fits(&squash(names[i])));
+        match (found.next(), found.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        }
+    };
+    if let Some(exact) = names.iter().position(|n| squash(n) == wanted) {
+        return Some(exact);
     }
-    let mut near = options.iter().filter(|o| squash(&o.name).starts_with(&wanted));
-    match (near.next(), near.next()) {
-        (Some(only), None) => Some(only),
-        _ => None,
+    if let Some(longer) = only(&|name| name.starts_with(&wanted)) {
+        return Some(longer);
     }
+    // "Austin, Texas, United States" means "Austin, Texas". Only for lists of
+    // places like this: elsewhere a dropped word can reverse the meaning.
+    let parts = |s: &str| s.split(',').map(|p| p.trim().to_string()).collect::<Vec<_>>();
+    let wanted = parts(&wanted);
+    only(&|name| {
+        let name = parts(name);
+        let shorter = name.len().min(wanted.len());
+        shorter >= 2 && name[..shorter] == wanted[..shorter]
+    })
 }
 
 fn offered(options: &[Control]) -> String {
@@ -217,6 +235,12 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
     // One that searches needs real typing, then a choice from what it offers.
     if ui::value_now(control).is_some() {
         type_over(ui, id, text)?;
+        // Too much detail finds nothing, so search for the first part alone.
+        if let Some((first, _)) = text.split_once(',')
+            && !until(1000, || !ui.options().is_empty())
+        {
+            type_over(ui, id, first.trim())?;
+        }
     } else {
         let (x, y) = ui.aim(id)?;
         desktop::move_to(x, y, Duration::ZERO);
@@ -329,6 +353,19 @@ fn attach(ui: &mut Ui, id: u32, label: &str, path: &str) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_option_is_chosen_only_when_it_is_the_one_meant() {
+        let places = ["Austin, Texas", "Austin, Minnesota", "Houston, Texas"];
+        assert_eq!(meant(&places, "austin,  texas"), Some(0));
+        assert_eq!(meant(&places, "Austin, Texas, United States"), Some(0));
+        assert_eq!(meant(&places, "Austin"), None);
+        assert_eq!(meant(&["Austin, Texas, USA", "Austin, Minnesota, USA"], "Austin, Texas"), Some(0));
+        assert_eq!(meant(&["Yes", "No"], "Not applicable"), None);
+        assert_eq!(meant(&["Yes", "Yes, with sponsorship"], "Yes"), Some(0));
+        assert_eq!(meant(&["I have a disability", "I do not have a disability"], "have a disability"), None);
+        assert_eq!(meant(&[], "x"), None);
+    }
 
     #[test]
     fn dates_are_year_first_and_possible() {

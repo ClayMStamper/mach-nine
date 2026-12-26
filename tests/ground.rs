@@ -213,6 +213,9 @@ fn wrong_values_are_refused_with_a_reason() {
     try_one(&mut tools, "\"Location\"", json!("Paris"), "nothing was offered");
     try_one(&mut tools, "button \"Resume", json!(r"C:\no\such.pdf"), "there is no file");
     // One clear meaning is enough.
+    let id = id_of(&view, "\"Location\"");
+    let r = tools.act(json!([{"do": "fill", "fields": {id: "Austin, Texas, United States"}}]));
+    assert!(!r.failed && r.text.contains("Austin, Texas\""), "{}", r.text);
     let id = id_of(&view, "\"Country\"");
     let r = tools.act(json!([{"do": "fill", "fields": {id: "united k"}}]));
     assert!(!r.failed && r.text.contains("United Kingdom"), "{}", r.text);
@@ -330,4 +333,20 @@ fn changes_add_up_to_the_whole_screen() {
     let mut whole = std::collections::BTreeMap::new();
     learn(&mut whole, &tools.see().text);
     assert_eq!(known, whole, "after changing page");
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn nothing_is_typed_into_a_window_that_jumps_in_front() {
+    let (_site, _browser, mut tools) = at("", true);
+    let fields = first_page(&mut tools);
+    let id = fields.as_object().unwrap().keys().next().unwrap().parse::<u32>().unwrap();
+    // Another program arrives while the pilot waits between two steps.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(400));
+        let _ = std::process::Command::new("cmd").args(["/c", "start", "calculator:"]).status();
+    });
+    let r = tools.act(json!([{"do": "click", "el": id}, {"do": "wait", "ms": 3000}, {"do": "key", "text": "9"}]));
+    // Waiting is a pause, not a choice of window, so the key must not follow.
+    assert!(r.failed && r.text.contains("came to the front"), "{}", r.text);
 }

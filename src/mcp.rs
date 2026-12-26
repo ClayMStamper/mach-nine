@@ -315,7 +315,10 @@ impl Server {
     fn fill(&mut self, step: &Value) -> Result<(), String> {
         let fields = step["fields"].as_object().ok_or("fill needs `fields`")?;
         let mut wrong = Vec::new();
-        for (key, value) in fields {
+        // Top to bottom, as a person would: one answer can reveal the next field.
+        let mut fields: Vec<(&String, &Value)> = fields.iter().collect();
+        fields.sort_by_key(|(key, _)| key.trim_matches(['[', ']']).parse::<u32>().unwrap_or(0));
+        for (key, value) in fields.iter().copied() {
             if self.stopped() {
                 return Err(TAKEN_OVER.into());
             }
@@ -414,12 +417,21 @@ impl Server {
         let mut done = 0;
         let mut failure = None;
         self.turn = self.allowed();
+        let mut program = desktop::program(window);
         for step in steps {
+            let front = desktop::program(unsafe { GetForegroundWindow() });
+            let moving = matches!(step["do"].as_str(), Some("open" | "focus" | "wait" | "finish"));
             let result = if self.stopped() {
                 Err(TAKEN_OVER.to_string())
+            } else if front != program && !moving {
+                // Never type into a window that pushed itself in front.
+                Err(format!("{front} came to the front instead of {program}"))
             } else {
                 trace::time(&format!("step {}", step["do"]), || self.step(step))
             };
+            if step["do"] != "wait" {
+                program = desktop::program(unsafe { GetForegroundWindow() });
+            }
             if let Err(error) = result {
                 failure = Some(error);
                 break;

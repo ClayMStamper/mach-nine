@@ -66,7 +66,12 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<(String, Value)>>) {
         log.lock().unwrap().push((id.to_string(), value));
         "ok".to_string()
     } else if path.starts_with("/apply/") {
-        include_str!("../ground/apply.html").replace("__ROLE__", ROLE)
+        let role = match path.as_bytes().get(7) {
+            Some(b'8') => "Tools Programmer",
+            Some(b'9') => "Engine Programmer",
+            _ => ROLE,
+        };
+        include_str!("../ground/apply.html").replace("__ROLE__", role)
     } else if path.starts_with("/chat") {
         include_str!("../ground/chat.html").to_string()
     } else {

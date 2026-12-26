@@ -353,6 +353,8 @@ struct Session {
     /// Preferences given since this process read the rules.
     fresh_rules: Vec<String>,
     answer: String,
+    /// Tokens of each model turn, by message.
+    spent: std::collections::HashMap<String, u64>,
 }
 
 impl Session {
@@ -394,6 +396,7 @@ impl Session {
         self.restore_after = true;
         self.busy = Some(Instant::now());
         self.answer.clear();
+        self.spent.clear();
         self.banner = Some(overlay::banner(
             "Mach Nine is driving · move the mouse or press Esc twice to stop",
             None,
@@ -438,21 +441,12 @@ impl Session {
         }
         let mut line = format!("{:.1}s", started.elapsed().as_secs_f32());
         let acting: f32 = self.pilot.read("acted").and_then(|a| a.parse().ok()).unwrap_or(0.0);
-        let mut tokens = 0;
-        let mut turns = 0;
-        if let Some(result) = result {
-            if undisturbed && result["is_error"] == true {
-                let why = result["result"].as_str().or(result["subtype"].as_str());
-                println!("  ✗ {}", why.unwrap_or("Claude reported an error"));
-            }
-            let usage = &result["usage"];
-            tokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
-                .iter()
-                .filter_map(|k| usage[k].as_u64())
-                .sum::<u64>();
-            turns = result["num_turns"].as_u64().unwrap_or(0);
-            line += &format!(" · {turns} turns · {:.1}k tokens", tokens as f32 / 1000.0);
+        if undisturbed && let Some(result) = result.filter(|r| r["is_error"] == true) {
+            let why = result["result"].as_str().or(result["subtype"].as_str());
+            println!("  ✗ {}", why.unwrap_or("Claude reported an error"));
         }
+        let (turns, tokens) = (self.spent.len(), self.spent.values().sum::<u64>());
+        line += &format!(" · {turns} turns · {:.1}k tokens", tokens as f32 / 1000.0);
         line += &format!(" · {:.1}s acting", acting / 1000.0);
         println!("  {line}");
         let log = home::dir().join("runs.tsv");
@@ -517,6 +511,13 @@ impl Session {
                         }
                     }
                     Some("assistant") => {
+                        let usage = &message["message"]["usage"];
+                        let tokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+                            .iter()
+                            .filter_map(|k| usage[k].as_u64())
+                            .sum();
+                        let id = message["message"]["id"].as_str().unwrap_or("").to_string();
+                        self.spent.insert(id, tokens);
                         for block in message["message"]["content"].as_array().into_iter().flatten() {
                             match block["type"].as_str() {
                                 Some("text") => {
@@ -528,9 +529,19 @@ impl Session {
                             }
                         }
                     }
-                    // The outcome is known: no need to pay for a closing remark.
-                    Some("user") if looping && self.pilot.read("outcome").is_some() => {
-                        return Ok(Some(Value::Null));
+                    Some("user") => {
+                        for block in message["message"]["content"].as_array().into_iter().flatten() {
+                            if block["is_error"] == true {
+                                let said = block["content"][0]["text"].as_str();
+                                let said = said.or(block["content"].as_str()).unwrap_or("");
+                                let line = said.lines().next().unwrap_or("");
+                                println!("    ! {}", crate::ui::clip(line, 300));
+                            }
+                        }
+                        // The outcome is known: no need to pay for a closing remark.
+                        if looping && self.pilot.read("outcome").is_some() {
+                            return Ok(Some(Value::Null));
+                        }
                     }
                     Some("result") => return Ok(Some(message)),
                     _ => {}
@@ -729,6 +740,10 @@ pub fn run(args: Vec<String>) {
     if unsafe { IsUserAnAdmin() }.as_bool() {
         println!("This terminal runs as administrator, so Claude would too. A normal one is safer.");
     }
+    if !desktop::take_the_wheel() {
+        eprintln!("Another Mach Nine is open, and there is only one mouse. Close it first.");
+        std::process::exit(1);
+    }
     let (sender, events) = channel();
     let _ = EVENTS.set(sender.clone());
     let pilot = match Pilot::start(&options, 0, sender.clone()) {
@@ -756,6 +771,7 @@ pub fn run(args: Vec<String>) {
         next: None,
         fresh_rules: Vec::new(),
         answer: String::new(),
+        spent: Default::default(),
     };
     watch_input();
     if listen {

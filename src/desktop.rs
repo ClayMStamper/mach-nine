@@ -1,15 +1,16 @@
 //! The Windows desktop: pixels, input and windows.
 
+use std::sync::OnceLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, KEY_READ, RegCloseKey, RegOpenKeyExW};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -282,6 +283,19 @@ pub fn popups(owner: HWND) -> Vec<HWND> {
         let _ = EnumWindows(Some(each), LPARAM(&raw mut state as isize));
     }
     state.1
+}
+
+/// One hand on the wheel: true if no other Mach Nine is driving. Held until
+/// this process ends.
+pub fn take_the_wheel() -> bool {
+    static HELD: OnceLock<bool> = OnceLock::new();
+    let take = || unsafe {
+        match CreateMutexW(None, true, w!("Local\\MachNineDriving")) {
+            Ok(_) => GetLastError() != ERROR_ALREADY_EXISTS,
+            Err(_) => false,
+        }
+    };
+    *HELD.get_or_init(take)
 }
 
 // ---------------------------------------------------------------- input

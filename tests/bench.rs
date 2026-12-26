@@ -87,3 +87,56 @@ fn apply_for_a_job() {
     }
     assert_eq!(exact, runs, "every run must submit exactly the right application, once");
 }
+
+#[test]
+#[ignore = "drives the desktop and uses your Claude plan"]
+fn a_loop_does_each_job_once() {
+    let site = Site::start();
+    let home = std::env::temp_dir().join(format!("mach9-bench-{}", site.port));
+    std::fs::create_dir_all(&home).unwrap();
+    let place = format!("127.0.0.1:{} | click | submit application\n", site.port);
+    std::fs::write(home.join("allowed.txt"), place).unwrap();
+    let resume = resume(&home);
+    // The details live in the user's own file, not in the task.
+    std::fs::write(
+        home.join("profile.md"),
+        format!(
+            "Job applications: my name is Ada Practice, ada@example.test, 5125550147, Austin, Texas, \
+             United States. Resume file: {resume}. LinkedIn: https://example.test/ada. Authorized to \
+             work in the US: yes. Needs sponsorship: no. 8 years of experience. Can start 2027-02-01. \
+             Why I want to work there: \"I like fast, careful tools.\" I approve submitting on the practice site."
+        ),
+    )
+    .unwrap();
+    let list = home.join("jobs.txt");
+    std::fs::write(&list, "Tools Programmer\nGameplay Engineer\n# a note\nEngine Programmer\nTools Programmer\n").unwrap();
+    // This one was under way when an earlier run died.
+    std::fs::write(home.join("jobs.ledger.tsv"), "1\tstarted\tGameplay Engineer\t\n").unwrap();
+    let _windows: Vec<Browser> =
+        ["/apply/7", "/apply/8", "/apply/9"].iter().map(|p| Browser::open(&site.url(p))).collect();
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let run = || {
+        let start = Instant::now();
+        let output = Command::new(env!("CARGO_BIN_EXE_mach9"))
+            .args(["--each", list.to_str().unwrap()])
+            .arg("In the window titled \"Apply: {}\", complete and submit the job application.")
+            .env("MACH9_HOME", &home)
+            .env("MACH9_ASK_SECONDS", "5")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        println!("{}{:.1}s", String::from_utf8_lossy(&output.stdout), start.elapsed().as_secs_f32());
+    };
+    run();
+    let ids = || site.received().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    println!("{}", std::fs::read_to_string(home.join("jobs.ledger.tsv")).unwrap());
+    assert_eq!(ids(), ["8", "9"], "each once, in order, and not the uncertain one");
+    for (_, sent) in site.received() {
+        assert_eq!(sent["name"], "Ada Practice");
+        assert_eq!(sent["sponsor"], "No");
+        assert_eq!(sent["why"], "I like fast, careful tools.");
+    }
+    run();
+    assert_eq!(ids(), ["8", "9"], "a second run repeats nothing");
+    let _ = std::fs::remove_dir_all(&home);
+}
