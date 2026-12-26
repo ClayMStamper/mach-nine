@@ -83,6 +83,7 @@ Five were sent on a hosted job site. What went wrong there:
 | The user changes their mind in the middle of a list. **Found** | `mach9 say` reaches the round at work, the one ahead and all to come. The run had to be killed before | `front`: a_list_takes_directions, `bench`: a_list_is_directed_on_the_way |
 | They say it after the end was planned | Held back until it has been read | `front`: what_was_planned_before_the_last_word |
 | They say it as Claude is closing. **Found** | It is asked once more, with the words | `front`: a_list_takes_directions |
+| Claude also tries to keep the change for good, and nobody answers. **Found** | It took silence for a no, and stopped that item. In a list nothing is asked, and the change holds for the rest of it. An unanswered dialog is never called a refusal | `faults`: a_preference_in_the_middle_of_a_list, `bench`: a_list_is_directed_on_the_way |
 | It waits for one wording and the site has another: 90 s lost. **Found** | A wait takes several wordings | `bench` |
 | It waits for a button that is there but out of sight: 20 s lost, twice. **Found** | After 4 s, anywhere on the page will do | `bench` |
 | The file field is one pixel wide, for accessibility only, and its button is beside it: "covered", on two forms of five. **Found** | The button is pressed instead, never one that takes a file away | `ground`: a_form_built_like_the_real_one |

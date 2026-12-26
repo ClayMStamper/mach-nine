@@ -79,7 +79,7 @@ This is one round of an unattended loop. Do this one item only. End with a `fini
 
 After the final press, wait for any of the ways a site may put it, such as `successfully submitted | received your application | thank you for applying`, and finish with the words that came.
 
-The user may add something while you work, for this item and those after it. Follow it, and let the latest word win.
+The user may add something while you work, for this item and those after it. Follow it, and let the latest word win, over the saved preferences too. It holds for the whole list by itself, so take no `remember` step.
 
 You may be given the path that worked on this site last time: the names of its fields and buttons, in order. If you know the answers it needs, take all of it in one act, by name, from the page in front of you through to its `finish`. Include every field it names, even one that is not on the page yet: it comes up once another is answered. Add whatever this page asks beyond it. It is safe to try: the act stops at the first step that does not fit, nothing is sent while a question is new to you, and you are shown what is there instead.";
 

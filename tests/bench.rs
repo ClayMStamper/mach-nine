@@ -537,7 +537,7 @@ fn a_list_is_directed_on_the_way() {
         println!("{line}");
         // The first is under way, and the second is open and being planned.
         if said.is_none() && line.starts_with("  \u{203a} ") {
-            let words = "my phone number has changed, use 737 555 0188 from now on";
+            let words = "my email address has changed, use ada.new@example.test from now on";
             let out = mach9()
                 .args(["say", words])
                 .env("MACH9_HOME", &home)
@@ -552,13 +552,7 @@ fn a_list_is_directed_on_the_way() {
     let ids: Vec<&str> = sent.iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(ids, ["71", "82", "93"], "{text}");
     for (id, sent) in &sent {
-        let digits: String = sent["phone"]
-            .as_str()
-            .unwrap_or("")
-            .chars()
-            .filter(char::is_ascii_digit)
-            .collect();
-        assert!(digits.ends_with("7375550188"), "{id}: {sent}");
+        assert_eq!(sent["email"], "ada.new@example.test", "{id}: {sent}");
     }
     let _ = std::fs::remove_dir_all(&home);
 }

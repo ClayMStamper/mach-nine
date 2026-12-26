@@ -30,6 +30,26 @@ fn report(site: &Site, tools: &mut Tools) -> Value {
     site.received().last().unwrap().1.clone()
 }
 
+/// Keeping a preference is never a reason to stop, or to think that the user
+/// said no: in a list nobody may be there to answer.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_preference_in_the_middle_of_a_list_holds_nothing_up() {
+    let (site, _browser, mut tools) = odd();
+    let start = Instant::now();
+    let r = tools.act(json!([
+        {"do": "remember", "text": "My email is now ada.new@example.test"},
+        {"do": "fill", "fields": {"Short code": "ABC"}}
+    ]));
+    assert!(!r.failed, "{}", r.text);
+    assert!(r.text.contains("holds for this item"), "{}", r.text);
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "it waited for an answer"
+    );
+    assert_eq!(report(&site, &mut tools)["short"], "ABC");
+}
+
 #[test]
 #[ignore = "drives the desktop"]
 fn every_odd_field_is_either_right_or_reported() {

@@ -726,6 +726,12 @@ impl Server {
                 return Ok(());
             }
             "remember" => {
+                // What the user says during a list already holds for the rest of
+                // it, and nobody may be there to answer. The work goes on.
+                if self.looping {
+                    self.reads.push(json!({"type": "text", "text": "Nothing was kept for later runs, and nobody was asked. What the user said while this list runs holds for this item and all after it. Follow it and go on."}));
+                    return Ok(());
+                }
                 self.note("confirm", "");
                 let answer =
                     overlay::ask("Remember this from now on?", text, None, self.ask_seconds);
@@ -733,7 +739,12 @@ impl Server {
                     let _ = std::fs::remove_file(dir.join("confirm"));
                 }
                 if answer != Answer::Once {
-                    return Err("the user did not want that remembered".into());
+                    let why = match answer {
+                        Answer::Nobody => "Nobody answered, so it was not kept for later.",
+                        _ => "The user chose not to keep it for later.",
+                    };
+                    self.reads.push(json!({"type": "text", "text": format!("{why} That says nothing about the task: do it as the user asked.")}));
+                    return Ok(());
                 }
                 return home::remember(text).map_err(|e| e.to_string());
             }
