@@ -441,27 +441,7 @@ fn nothing_is_typed_into_a_window_that_jumps_in_front() {
         .status();
     std::thread::sleep(Duration::from_secs(2));
     while tools.act(json!([{"do": "focus", "text": WINDOW}])).failed {}
-    std::thread::spawn(|| {
-        use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
-        use windows::core::w;
-        std::thread::sleep(Duration::from_millis(600));
-        unsafe {
-            // Windows only lets whoever gave input last take the front.
-            let nudge = INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dwFlags: MOUSEEVENTF_MOVE,
-                        ..Default::default()
-                    },
-                },
-            };
-            SendInput(&[nudge], size_of::<INPUT>() as i32);
-            let calculator = FindWindowW(None, w!("Calculator")).unwrap();
-            let _ = SetForegroundWindow(calculator);
-        }
-    });
+    calculator_jumps_in(600);
     let r = tools.act(
         json!([{"do": "click", "el": id}, {"do": "wait", "text": "Display is", "ms": 8000}, {"do": "key", "text": "9"}]),
     );
@@ -494,12 +474,17 @@ fn pixels_alone_can_be_waited_for() {
             .act(json!([{"do": "focus", "text": "Practice canvas"}]))
             .failed
         {}
-        std::thread::sleep(Duration::from_millis(800));
+        // A page that has just opened may not be listening yet.
+        while site.received().is_empty() {
+            tools.act(json!([{"do": "click", "x": 600, "y": 500}]));
+            std::thread::sleep(Duration::from_millis(1600));
+        }
         let (mut slowest, mut hasty) = (Duration::ZERO, 0);
-        for i in 1..=6 {
+        for _ in 1..=6 {
+            let already = site.received().len();
             let r = tools.act(json!([{"do": "click", "x": 600, "y": 500}]));
             slowest = slowest.max(r.took);
-            hasty += (site.received().len() < i) as u32;
+            hasty += (site.received().len() == already) as u32;
             std::thread::sleep(Duration::from_millis(1600));
         }
         println!("CANVAS {query:20} slowest {slowest:?}  too early {hasty}/6");
@@ -508,7 +493,7 @@ fn pixels_alone_can_be_waited_for() {
         }
         // Waking a window that is not asleep leaves it as it was, in front.
         let r = tools.act(json!([{"do": "wait", "text": "never appears", "ms": 1600}]));
-        assert!(r.failed && !r.text.contains("other windows"), "{}", r.text);
+        assert!(r.text.contains("window: Practice canvas"), "{}", r.text);
         let same = tools.act(json!([{"do": "wait", "ms": 50}]));
         println!("   unchanged screen: {} pictures sent", same.images);
     }
@@ -607,4 +592,59 @@ fn a_reply_is_waited_for_until_it_is_finished() {
     assert_eq!(site.received().len(), 1, "sent once");
     // The reply itself takes about 3.5 s; a small page is not a blank one.
     assert!(r.took < Duration::from_secs(8), "{:?}", r.took);
+}
+
+/// Another program takes the front, as a game or a chat might.
+fn calculator_jumps_in(after: u64) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
+        use windows::core::w;
+        std::thread::sleep(Duration::from_millis(after));
+        unsafe {
+            // Windows only lets whoever gave input last take the front.
+            let nudge = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dwFlags: MOUSEEVENTF_MOVE,
+                        ..Default::default()
+                    },
+                },
+            };
+            SendInput(&[nudge], size_of::<INPUT>() as i32);
+            let calculator = FindWindowW(None, w!("Calculator")).unwrap();
+            let _ = SetForegroundWindow(calculator);
+        }
+    })
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_program_that_arrives_between_two_turns_gets_no_input() {
+    let (_site, _browser, mut tools) = at("", true);
+    let _ = std::process::Command::new("cmd")
+        .args(["/c", "start", "calculator:"])
+        .status();
+    std::thread::sleep(Duration::from_secs(2));
+    while tools.act(json!([{"do": "focus", "text": WINDOW}])).failed {}
+    for step in [
+        json!({"do": "key", "text": "9"}),
+        json!({"do": "type", "text": "9"}),
+        json!({"do": "click", "x": 600, "y": 500}),
+    ] {
+        calculator_jumps_in(0).join().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let r = tools.act(json!([step]));
+        assert!(
+            r.failed && r.text.contains("came to the front"),
+            "{step}: {}",
+            r.text
+        );
+        assert!(
+            !tools
+                .act(json!([{"do": "focus", "text": WINDOW}, {"do": "key", "text": "tab"}]))
+                .failed
+        );
+    }
 }

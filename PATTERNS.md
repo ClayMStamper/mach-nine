@@ -170,7 +170,7 @@ drop-down, a file upload, a date and slow pages. Same model throughout.
 | --- | --- | --- | --- |
 | v1 code | 34 s to reach Submit | 9 | |
 | 5 Hand over the form, 7 Wait in the dark | 11.1 to 14.3 s, submitted | about 5 | 2.8 to 4.2 s |
-| v2, 23 runs, all exact | median 11.6 s | 4 | 4.4 s |
+| v2, 58 runs, all exact | median 11.6 s | 4 | 4.4 s |
 
 What the measurements changed:
 
@@ -193,6 +193,17 @@ What the measurements changed:
   windows about. Nothing wrong was sent, but only because of 9 and 12.
 - **A faster model was slower.** Haiku took 17 to 29 s on the same form, because it
   needed more turns. Fewer turns beat quicker ones.
+
+- **9 grew again.** During a test another program put its window in front between
+  two turns. Input now goes only to the program the model last saw.
+- **8 kept a rule beside the network.** If the still parts of a window lost most of
+  their detail, it is empty, not finished, whatever the network says. Together
+  they were early 0 times in 120.
+
+Not settled: now and then a new Edge window draws nothing until it has lost the
+front and got it back. It comes in bursts, and 108 openings made to provoke it
+did not. The pilot now gives the front away and takes it back once, which cured
+it by hand. That has not yet been seen to work by itself.
 
 Still conjecture: reading only the changed part of a picture (from 10), and
 acting while the user is still talking.

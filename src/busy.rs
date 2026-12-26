@@ -13,6 +13,8 @@ use crate::desktop;
 const W: usize = 160;
 const H: usize = 90;
 const FRAMES: usize = 8;
+/// How long an emptied window may take to fill again.
+const EMPTY: Duration = Duration::from_secs(5);
 const STILL: Duration = Duration::from_secs(3);
 const STEP: Duration = Duration::from_millis(45);
 
@@ -94,6 +96,24 @@ fn features(before: &[f32], frames: &VecDeque<Vec<f32>>) -> Vec<f32> {
     out
 }
 
+/// Whether the parts that hold still lost most of the detail they had: the old
+/// page is gone and the new one has not come. Adverts move, so they do not count.
+fn emptied(seen: &[f32]) -> bool {
+    let (before, rest) = seen.split_at(W * H);
+    let (now, moving) = (&rest[..W * H], &rest[2 * W * H..]);
+    let detail = |picture: &[f32]| {
+        (0..W * (H - 1))
+            .filter(|&i| moving[i] < 0.03 && i % W < W - 1)
+            .filter(|&i| {
+                let (right, below) = (picture[i + 1], picture[i + W]);
+                (picture[i] - right).abs().max((picture[i] - below).abs()) > 0.05
+            })
+            .count()
+    };
+    let had = detail(before);
+    had > 60 && detail(now) * 4 < had
+}
+
 pub fn look() -> Vec<f32> {
     let pixels = desktop::grab(desktop::front_window(), W as i32, H as i32);
     pixels
@@ -146,7 +166,8 @@ pub fn wait_until_done(before: &[f32], most: Duration) {
             let seen = features(before, &frames);
             let busy = score(seen.clone());
             record(&seen, busy);
-            done = if busy < 0.0 { done + 1 } else { 0 };
+            let empty = start.elapsed() < EMPTY && emptied(&seen);
+            done = if busy < 0.0 && !empty { done + 1 } else { 0 };
             // One opinion can be a fluke; three in a row rarely are.
             if done == 3 {
                 return;
@@ -159,6 +180,25 @@ pub fn wait_until_done(before: &[f32], most: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_window_is_not_a_finished_one() {
+        // Stripes, then the same with an advert, then only the advert.
+        let stripes = |i: usize| if (i / W) % 6 < 3 { 0.2 } else { 0.8 };
+        let page: Vec<f32> = (0..W * H).map(stripes).collect();
+        let blank = vec![0.2; W * H];
+        let advert: Vec<f32> = (0..W * H)
+            .map(|i| if i < W * 8 { 0.5 } else { 0.0 })
+            .collect();
+        let seen = |now: &[f32]| [&page[..], now, &advert, &advert].concat();
+        assert!(emptied(&seen(&blank)));
+        assert!(!emptied(&seen(&page)));
+        // The same page in other colours is still a page.
+        let darker: Vec<f32> = page.iter().map(|v| v * 0.5).collect();
+        assert!(!emptied(&seen(&darker)));
+        // A window that was empty to begin with has nothing to lose.
+        assert!(!emptied(&[&blank[..], &blank, &advert, &advert].concat()));
+    }
 
     #[test]
     fn it_agrees_with_the_one_that_was_trained() {

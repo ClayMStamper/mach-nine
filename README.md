@@ -92,7 +92,7 @@ is sent to Claude with every task.
   model once. For windows that are only pixels, a 50 KB neural network tells
   loading from finished.
 
-On a two-page practice job application, 23 runs out of 23 were filled in exactly
+On a two-page practice job application, 58 runs out of 58 were filled in exactly
 and submitted once. The median was 11.6 s, 4 model turns and 12k tokens.
 The first version needed 34 s and 9 turns just to reach the Submit button.
 

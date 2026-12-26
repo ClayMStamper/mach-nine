@@ -198,16 +198,6 @@ pub fn activate(window: HWND) {
     }
 }
 
-/// Gives the front to the desktop and back, so the window notices it is seen.
-pub fn wake() {
-    unsafe {
-        let window = GetForegroundWindow();
-        activate(GetShellWindow());
-        sleep(Duration::from_millis(120));
-        activate(window);
-    }
-}
-
 pub fn focus(query: &str) -> Result<(), String> {
     let query = query.to_lowercase();
     let (window, _) = windows()

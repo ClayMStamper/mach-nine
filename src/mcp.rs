@@ -70,6 +70,8 @@ struct Server {
     glide: Duration,
     ask_seconds: u32,
     ring: Option<overlay::Overlay>,
+    /// The program the model last saw. Input meant for it goes nowhere else.
+    facing: String,
     /// Thumbnail of the last picture the model was given.
     shown: Vec<u8>,
     acted: Duration,
@@ -94,6 +96,7 @@ impl Server {
     // ------------------------------------------------------------ seeing
 
     fn look(&mut self, image: bool, full: bool, find: Option<&str>) -> Vec<Value> {
+        self.facing = desktop::program(unsafe { GetForegroundWindow() });
         self.monitor = desktop::monitor();
         let mut text = trace::time("view", || self.ui.view(full, find));
         // Custom-drawn programs say almost nothing, so fall back to pixels.
@@ -465,15 +468,18 @@ impl Server {
             let look = Instant::now();
             let there = self.ui.shows(text);
             if there && !gone {
+                if woken {
+                    trace::time("filled after wake", || ());
+                }
                 return Ok(());
             }
-            // A new browser window sometimes draws nothing until it is
-            // brought to the front a second time.
+            // Now and then a new browser window draws nothing until it has lost
+            // the front and got it back.
             if !there && !gone && !woken && start.elapsed() > ms(1200) {
                 woken = true;
                 self.ui.refresh();
                 if self.ui.sparse() {
-                    trace::time("wake", desktop::wake);
+                    trace::time("wake", overlay::wake);
                 }
             }
             // Something about to appear is not the same as something finished.
@@ -510,6 +516,9 @@ impl Server {
         let mut failure = None;
         self.turn = self.allowed();
         let mut program = desktop::program(window);
+        if !self.facing.is_empty() {
+            program = self.facing.clone();
+        }
         for step in steps {
             let front = desktop::program(unsafe { GetForegroundWindow() });
             let moving = matches!(
@@ -651,6 +660,7 @@ pub fn serve() {
         glide: ms(setting("MACH9_MOUSE_MS", 0)),
         ask_seconds: setting("MACH9_ASK_SECONDS", 0) as u32,
         ring: None,
+        facing: String::new(),
         shown: Vec::new(),
         acted: Duration::ZERO,
     };

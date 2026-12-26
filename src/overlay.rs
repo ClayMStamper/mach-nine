@@ -172,6 +172,34 @@ pub enum Answer {
     Nobody,
 }
 
+/// Takes the front for a moment with a speck of our own, then gives it back.
+/// Never through the desktop or another program, where a stray key could land.
+pub fn wake() {
+    unsafe {
+        let window = GetForegroundWindow();
+        let speck = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            w!("Static"),
+            w!(""),
+            WS_POPUP | WS_VISIBLE,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            None,
+            None,
+        );
+        if let Ok(speck) = speck {
+            crate::desktop::activate(speck);
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            crate::desktop::activate(window);
+            let _ = DestroyWindow(speck);
+        }
+    }
+}
+
 /// Asks the user. The model cannot answer: its only hand is this program,
 /// which is busy waiting here. `No` is the default, and Esc means no.
 pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> Answer {
