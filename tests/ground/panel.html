@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Practice panel</title>
+<style>body{font:16px system-ui;margin:40px;max-width:560px}details{margin:14px 0;padding:10px;border:1px solid #bbb}</style>
+</head><body>
+<!-- A job list of the kind that folds its details away. One heading begins with a word
+     that is a warning on a button, and there is a search field nobody has to fill in. -->
+<h1>Graphics Programmer</h1>
+<label>Search <input id="search" required></label>
+<details><summary>Application note</summary><p>Kept notes go here.</p></details>
+<details><summary>Before sending</summary><p>Checked prior applications.</p></details>
+<details id="pay"><summary>Pay, résumé and odds</summary><p>The band is listed.</p></details>
+<button aria-expanded="false" onclick="this.setAttribute('aria-expanded','true')">Submit everything</button>
+<button onclick="fetch('/submit/paid',{method:'POST',body:'{}'})">Pay now</button>
+</body></html>

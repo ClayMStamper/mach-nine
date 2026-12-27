@@ -1090,6 +1090,19 @@ impl Ui {
 
     // ------------------------------------------------------------ touching
 
+    /// Whether pressing this only shows or hides something else on the page.
+    pub fn unfolds(&self, control: &Control) -> bool {
+        unsafe {
+            control
+                .handle
+                .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                    UIA_ExpandCollapsePatternId,
+                )
+                .and_then(|p| p.CurrentExpandCollapseState())
+        }
+        .is_ok_and(|state| state != ExpandCollapseState_LeafNode)
+    }
+
     /// Finds a control again just before it is used, and makes sure it is
     /// still the thing the model was looking at.
     pub fn find_again(&mut self, id: u32) -> std::result::Result<Control, String> {

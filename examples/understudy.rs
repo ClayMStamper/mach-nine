@@ -29,7 +29,10 @@ impl Hands {
     fn new(config: &Value) -> Self {
         let server = &config["mcpServers"]["mach9"];
         let env = server["env"].as_object().unwrap().iter();
-        let mut child = Command::new(server["command"].as_str().unwrap())
+        // Hidden, as the real one starts it.
+        let me = std::env::current_exe().unwrap();
+        let mut child = Command::new(me.with_file_name("hidden.exe"))
+            .arg(server["command"].as_str().unwrap())
             .args(
                 server["args"]
                     .as_array()

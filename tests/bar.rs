@@ -165,6 +165,50 @@ fn summon() {
     unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
 }
 
+/// The question Mach Nine has open, if it can be seen.
+fn question() -> Option<HWND> {
+    let ours =
+        |w: &Window| w.class == "#32770" && w.title == "Mach Nine" && !BEFORE.contains(&w.handle);
+    let found = windows().into_iter().find(ours)?;
+    Some(HWND(found.handle as *mut _))
+}
+
+/// All the way from the box, with the tools started hidden as Claude does it: the
+/// question is there to be seen, comes back if it is lost, and an answer goes on.
+#[test]
+#[ignore = "takes the wheel"]
+fn a_question_never_waits_unseen() {
+    const TDM_CLICK_BUTTON: u32 = WM_USER + 102;
+    let risky = json!({"do": "wait", "ms": 1, "confirm": "press a practice button"});
+    let app = App::open(
+        json!([{"when": "go", "do": [{"act": [risky, finish("Pressed.")]}]}]),
+        &[("MACH9_ASK_SECONDS", "0")],
+    );
+    app.enter("go");
+    wait_for("the question", 6, || question().is_some());
+    let asked = question().unwrap();
+    // Lost behind something, or hidden by who knows what.
+    let _ = unsafe { ShowWindowAsync(asked, SW_HIDE) };
+    wait_for("it to go", 2, || question().is_none());
+    wait_for("it to come back", 3, || question().is_some());
+    // The shortcut brings it to the front instead of pausing.
+    let other = Browser::open(&Site::start().url("/desk/In-front/of-it"));
+    wait_for("another window in front", 8, || front() != asked.0 as isize);
+    std::thread::sleep(Duration::from_millis(500));
+    summon();
+    wait_for("the question in front", 4, || front() == asked.0 as isize);
+    assert!(app.is_working(), "it is not paused");
+    drop(other);
+    let (button, none) = (WPARAM(101), LPARAM(0));
+    unsafe { PostMessageW(Some(asked), TDM_CLICK_BUTTON, button, none) }.unwrap();
+    app.answers("Pressed.");
+    let story = app.stage.case.story();
+    assert!(
+        story.contains("{\"asks\":true}") && story.contains("{\"asks\":false}"),
+        "{story}"
+    );
+}
+
 /// Words that are on no screen, not even one that shows this file.
 fn nowhere() -> String {
     format!(

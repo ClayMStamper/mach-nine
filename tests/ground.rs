@@ -497,14 +497,18 @@ fn pixels_alone_can_be_waited_for() {
 
 /// Answers Mach Nine's own question the way a person would, by its button.
 fn answer_with(button: usize) -> std::thread::JoinHandle<bool> {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_USER};
-    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_USER};
     const TDM_CLICK_BUTTON: u32 = WM_USER + 102;
     std::thread::spawn(move || {
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(30));
-            if let Ok(dialog) = unsafe { FindWindowW(w!("#32770"), w!("Mach Nine")) } {
+            // Nobody can answer what is not to be seen.
+            let new = |w: &Window| w.class == "#32770" && w.title == "Mach Nine";
+            if let Some(dialog) = windows().into_iter().find(new)
+                && !BEFORE.contains(&dialog.handle)
+            {
+                let dialog = HWND(dialog.handle as *mut _);
                 std::thread::sleep(Duration::from_millis(200));
                 return unsafe {
                     PostMessageW(Some(dialog), TDM_CLICK_BUTTON, WPARAM(button), LPARAM(0))
@@ -1066,4 +1070,105 @@ fn two_rounds_share_one_pair_of_hands() {
         "{}",
         r.text
     );
+}
+
+fn at_panel() -> (Site, Browser, Tools) {
+    let site = Site::start();
+    let mut tools = Tools::start("");
+    let browser = Browser::open(&site.url("/panel"));
+    tools.go_to("Practice panel");
+    let ready = tools.act(json!([{"do": "wait", "text": "Pay now"}]));
+    assert!(!ready.failed, "{}", ready.text);
+    (site, browser, tools)
+}
+
+/// It waited for ever here: a heading that begins with "Pay" was taken for a
+/// payment, and the question about it was hidden.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_heading_that_only_unfolds_is_no_payment() {
+    let (_site, _browser, mut tools) = at_panel();
+    let view = tools.see().text;
+    let id = |name: &str| -> u32 { id_of(&view, &format!("{name:?}")).parse().unwrap() };
+    let r = tools.act(json!([
+        {"do": "click", "el": id("Application note")},
+        {"do": "click", "el": id("Before sending")},
+        {"do": "click", "el": id("Pay, résumé and odds")},
+        {"do": "wait", "text": "The band is listed"},
+    ]));
+    assert!(!r.failed, "{}", r.text);
+    let story = tools.case.story();
+    assert!(!story.contains("asking"), "{story}");
+}
+
+/// What is to be seen of a question, and that saying nothing ends it.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_real_payment_is_asked_about_in_sight_and_given_up_in_time() {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+    let (site, _browser, mut tools) = at_panel();
+    let typed = tools.see().text;
+    let search: u32 = id_of(&typed, "\"Search\"").parse().unwrap();
+    tools.act(json!([{"do": "click", "el": search}, {"do": "type", "text": "graphics"}]));
+    for name in ["Pay now", "Submit everything"] {
+        let page = unsafe { GetForegroundWindow() }.0 as isize;
+        let seen = std::thread::spawn(move || {
+            let place = |window: isize| {
+                let mut r = RECT::default();
+                let _ = unsafe { GetWindowRect(HWND(window as *mut _), &mut r) };
+                r
+            };
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_millis(30));
+                let new = |w: &Window| {
+                    w.class == "#32770" && w.title == "Mach Nine" && !BEFORE.contains(&w.handle)
+                };
+                if let Some(question) = windows().into_iter().find(new) {
+                    std::thread::sleep(Duration::from_millis(300));
+                    return Some((place(question.handle), place(page)));
+                }
+            }
+            None
+        });
+        let r = press(&mut tools, name);
+        let (question, page) = seen.join().unwrap().expect("no question to be seen");
+        let (x, y) = (
+            (question.left + question.right) / 2,
+            (question.top + question.bottom) / 2,
+        );
+        let over = x > page.left && x < page.right && y > page.top && y < page.bottom;
+        assert!(over, "{name}: {question:?} is not over {page:?}");
+        assert!(
+            r.failed && r.text.contains("nobody was there"),
+            "{}",
+            r.text
+        );
+        assert!(r.took < Duration::from_secs(6), "{name}: {:?}", r.took);
+    }
+    assert!(site.received().is_empty());
+}
+
+/// Esc twice has to work while a question is open as well.
+#[test]
+#[ignore = "drives the desktop"]
+fn stopping_everything_closes_the_question() {
+    let site = Site::start();
+    let mut tools = Tools::patient(60);
+    let _browser = Browser::open(&site.url("/panel"));
+    tools.go_to("Practice panel");
+    let view = tools.act(json!([{"do": "wait", "text": "Pay now"}, {"do": "read"}]));
+    let search: u32 = id_of(&view.text, "\"Search\"").parse().unwrap();
+    tools.act(json!([{"do": "click", "el": search}, {"do": "type", "text": "graphics"}]));
+    let turn = tools.home.join("turn");
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(3500));
+        let _ = std::fs::remove_file(turn);
+    });
+    let r = press(&mut tools, "Pay now");
+    assert!(r.failed, "{}", r.text);
+    let story = tools.case.story();
+    assert!(story.contains("asked"), "{story}");
+    assert!(r.took < Duration::from_secs(8), "{:?}", r.took);
+    assert!(site.received().is_empty());
 }

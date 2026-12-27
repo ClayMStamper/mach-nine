@@ -142,6 +142,8 @@ struct Bar {
     used: Instant,
     /// What it is doing, or how it ended.
     status: String,
+    /// Whether a question to the user is open.
+    asks: bool,
     /// The last lines of its output that were for people, for when it breaks down.
     lately: VecDeque<String>,
     history: Vec<String>,
@@ -564,6 +566,7 @@ impl Bar {
                 started: 0,
                 used: Instant::now(),
                 status: String::new(),
+                asks: false,
                 lately: VecDeque::new(),
                 history: Vec::new(),
                 recalled: None,
@@ -699,7 +702,8 @@ impl Bar {
             let (x, y) = (self.s(20.0), h / 2.0);
             c.fill((x - r, y - r, x + r, y + r), r, AMBER);
             let speed = pace::tell(pace::now());
-            let hint = format!("{speed} · Ctrl+Alt+9 to pause");
+            let what = if self.asks { "show it" } else { "pause" };
+            let hint = format!("{speed} · Ctrl+Alt+9 to {what}");
             let wide = Canvas::measure(&hint, self.s(13.0), Weight::Plain) + self.s(4.0);
             let right = w - self.s(16.0);
             c.text(
@@ -710,6 +714,7 @@ impl Bar {
                 DIM,
             );
             let doing = match self.status.as_str() {
+                _ if self.asks => "Needs your answer",
                 "" => "Working on it",
                 status => status,
             };
@@ -1116,6 +1121,11 @@ impl Bar {
             self.status = step.to_string();
             self.repaint();
         }
+        if let Some(asks) = what["asks"].as_bool() {
+            trace::event("bar", serde_json::json!({"asks": asks}));
+            self.asks = asks;
+            self.repaint();
+        }
         match what["now"].as_str() {
             Some("working") => {
                 self.status.clear();
@@ -1137,6 +1147,7 @@ impl Bar {
 
     fn ended(&mut self) {
         self.engine = None;
+        self.asks = false;
         let said: Vec<String> = self.lately.drain(..).collect();
         // With nothing under way, it has only made room for another one.
         if self.mode != Mode::Idle {

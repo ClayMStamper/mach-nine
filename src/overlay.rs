@@ -1,19 +1,21 @@
 //! What Mach Nine itself puts on screen: the "driving" banner, the ring that
 //! points something out, and the question it asks before a risky step.
 
-use std::sync::Once;
-use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc;
+use std::sync::{Arc, Once};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
+
+use crate::desktop;
 
 /// Keeps its windows on screen until dropped or until its lifetime ends.
 pub struct Overlay(u32, isize);
@@ -243,6 +245,123 @@ pub fn wake() {
     }
 }
 
+/// By then a question shows by itself, if it is going to.
+const SHOWN_BY: Duration = Duration::from_millis(250);
+
+/// Watches over an open question from outside of it. Claude starts its tools
+/// hidden, and Windows takes that to mean the first dialog they open: the question.
+/// It waited, unseen, for an answer that could not come.
+struct Guard {
+    over: Arc<AtomicBool>,
+    /// How often the question was found hidden.
+    hidden: Arc<AtomicU32>,
+}
+
+impl Guard {
+    fn over_question(seconds: u32, no: usize) -> Self {
+        let guard = Guard {
+            over: Arc::default(),
+            hidden: Arc::default(),
+        };
+        let (over, hidden) = (guard.over.clone(), guard.hidden.clone());
+        thread::spawn(move || {
+            let start = Instant::now();
+            let limit = Duration::from_secs(seconds as u64);
+            while !over.load(Relaxed) {
+                thread::sleep(Duration::from_millis(50));
+                let Some(window) = question(std::process::id()) else {
+                    continue;
+                };
+                // Whoever stops everything has answered this as well.
+                if seconds > 0 && start.elapsed() >= limit || desktop::stopped() {
+                    let click = TDM_CLICK_BUTTON.0 as u32;
+                    let _ = unsafe { PostMessageW(Some(window), click, WPARAM(no), LPARAM(0)) };
+                } else if start.elapsed() > SHOWN_BY
+                    && !over.load(Relaxed)
+                    && !unsafe { IsWindowVisible(window) }.as_bool()
+                {
+                    // Nobody can answer what they cannot see, however that came about.
+                    hidden.fetch_add(1, Relaxed);
+                    raise(window);
+                }
+            }
+        });
+        guard
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.over.store(true, Relaxed);
+    }
+}
+
+/// Puts the question where the user is looking: in the middle of what it is about.
+fn put_over(window: HWND, about: HWND) {
+    unsafe {
+        let (mut own, mut other) = (RECT::default(), RECT::default());
+        let mut screen = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = MonitorFromWindow(about, MONITOR_DEFAULTTOPRIMARY);
+        let known = GetWindowRect(window, &mut own).is_ok()
+            && GetWindowRect(about, &mut other).is_ok()
+            && GetMonitorInfoW(monitor, &mut screen).as_bool();
+        let (x, y) = middle_of(own, other, screen.rcWork);
+        let mut how = SWP_NOSIZE;
+        if !known {
+            how |= SWP_NOMOVE;
+        }
+        let _ = SetWindowPos(window, Some(HWND_TOPMOST), x, y, 0, 0, how);
+    }
+}
+
+/// Where something of this size goes to be in the middle of another, and still
+/// wholly on its screen.
+fn middle_of(own: RECT, other: RECT, screen: RECT) -> (i32, i32) {
+    let (w, h) = (own.right - own.left, own.bottom - own.top);
+    let within = |v: i32, low: i32, high: i32| v.min(high).max(low);
+    (
+        within(
+            (other.left + other.right - w) / 2,
+            screen.left,
+            screen.right - w,
+        ),
+        within(
+            (other.top + other.bottom - h) / 2,
+            screen.top,
+            screen.bottom - h,
+        ),
+    )
+}
+
+/// The question this process has open, if it has one, seen or not.
+pub fn question(process: u32) -> Option<HWND> {
+    unsafe extern "system" fn each(window: HWND, found: LPARAM) -> BOOL {
+        let (process, found) = unsafe { &mut *(found.0 as *mut (u32, Option<HWND>)) };
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+        if owner == *process && desktop::class(window) == "#32770" {
+            *found = Some(window);
+        }
+        BOOL::from(found.is_none())
+    }
+    let mut found = (process, None);
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut found as isize)) };
+    found.1
+}
+
+/// Brings a question to the front, and into sight if it is not.
+pub fn raise(window: HWND) {
+    unsafe {
+        let _ = ShowWindowAsync(window, SW_SHOWNORMAL);
+        let how = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
+        let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, how);
+    }
+    desktop::activate(window);
+}
+
 /// Asks the user. The model cannot answer: its only hand is this program,
 /// which is busy waiting here. `No` is the default, and Esc means no.
 pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> Answer {
@@ -250,40 +369,23 @@ pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> 
     const ALWAYS: i32 = 102;
     const NO: i32 = 2; // IDCANCEL
 
-    unsafe extern "system" fn tick(
+    unsafe extern "system" fn created(
         window: HWND,
         message: u32,
-        elapsed: WPARAM,
+        _: WPARAM,
         _: LPARAM,
-        limit: isize,
+        about: isize,
     ) -> windows::core::HRESULT {
         if message == TDN_CREATED.0 as u32 {
-            unsafe {
-                let _ = SetWindowPos(
-                    window,
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE,
-                );
-                let _ = SetForegroundWindow(window);
-            }
-        }
-        if message == TDN_TIMER.0 as u32 && limit > 0 && elapsed.0 as isize >= limit * 1000 {
-            unsafe {
-                let _ = PostMessageW(
-                    Some(window),
-                    TDM_CLICK_BUTTON.0 as u32,
-                    WPARAM(2),
-                    LPARAM(0),
-                );
-            }
+            put_over(window, HWND(about as *mut _));
+            let _ = unsafe { SetForegroundWindow(window) };
         }
         windows::core::HRESULT(0)
     }
 
+    let about = unsafe { GetForegroundWindow() };
+    crate::trace::event("asking", serde_json::json!({"seconds": seconds}));
+    let guard = Guard::over_question(seconds, NO as usize);
     let (question, detail) = (HSTRING::from(question), HSTRING::from(detail));
     let always = always.map(|a| HSTRING::from(format!("Always allow this\n{a}")));
     let mut buttons = vec![TASKDIALOG_BUTTON {
@@ -302,7 +404,7 @@ pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> 
     });
     let config = TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
-        dwFlags: TDF_CALLBACK_TIMER | TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION,
+        dwFlags: TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION,
         pszWindowTitle: w!("Mach Nine"),
         Anonymous1: TASKDIALOGCONFIG_0 {
             pszMainIcon: TD_WARNING_ICON,
@@ -312,8 +414,8 @@ pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> 
         cButtons: buttons.len() as u32,
         pButtons: buttons.as_ptr(),
         nDefaultButton: NO,
-        pfCallback: Some(tick),
-        lpCallbackData: seconds as isize,
+        pfCallback: Some(created),
+        lpCallbackData: about.0 as isize,
         ..Default::default()
     };
     let start = std::time::Instant::now();
@@ -346,6 +448,7 @@ pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> 
         ]
     };
     let shown = unsafe { TaskDialogIndirect(&config, Some(&mut pressed), None, None) };
+    guard.over.store(true, Relaxed);
     for hook in hooks.into_iter().flatten() {
         let _ = unsafe { UnhookWindowsHookEx(hook) };
     }
@@ -359,7 +462,7 @@ pub fn ask(question: &str, detail: &str, always: Option<&str>, seconds: u32) -> 
     crate::trace::event(
         "asked",
         serde_json::json!({"button": pressed, "ms": start.elapsed().as_millis() as u64,
-            "shown": shown.is_ok(), "last input": last[LAST.load(Relaxed) as usize]}),
+            "shown": shown.is_ok(), "hidden": guard.hidden.load(Relaxed), "last input": last[LAST.load(Relaxed) as usize]}),
     );
     match pressed {
         ONCE => Answer::Once,

@@ -22,6 +22,9 @@ use crate::overlay::{self, Answer};
 use crate::ui::{Control, Named, Ui, clip, squash};
 use crate::{busy, desktop, form, go, home, show, trace};
 
+/// Of these, the ones that also stand over a part of a page.
+const HEADINGS_TOO: &[&str] = &["pay", "post", "format", "transfer"];
+
 /// Words on a button that make pressing it hard to take back.
 const RISKY: &[&str] = &[
     "send",
@@ -350,9 +353,10 @@ impl Server {
             habit: Some(("click", c.name.clone())),
         };
         let found = match action {
-            "click" | "double_click" => {
-                target.filter(|c| pressable(c) && risky(&c.name)).map(press)
-            }
+            "click" | "double_click" => target
+                .filter(|c| pressable(c) && risky(&c.name))
+                .filter(|c| !(is_heading_too(&c.name) && self.ui.unfolds(c)))
+                .map(press),
             "key" => {
                 let combo = text.to_lowercase();
                 if let Some(run) = self.would_run(&combo) {
@@ -443,7 +447,7 @@ impl Server {
         if habit.as_deref().is_some_and(home::is_allowed) {
             return Ok(());
         }
-        self.note("confirm", "");
+        self.note("confirm", &std::process::id().to_string());
         show::ask();
         let window = unsafe { GetForegroundWindow() };
         let answer = overlay::ask(
@@ -795,7 +799,7 @@ impl Server {
                     self.reads.push(json!({"type": "text", "text": "Nothing was kept for later runs, and nobody was asked. What the user said while this list runs holds for this item and all after it. Follow it and go on."}));
                     return Ok(());
                 }
-                self.note("confirm", "");
+                self.note("confirm", &std::process::id().to_string());
                 show::ask();
                 let answer =
                     overlay::ask("Remember this from now on?", text, None, self.ask_seconds);
@@ -1477,6 +1481,17 @@ fn sends(combo: &str) -> bool {
 }
 
 fn risky(name: &str) -> bool {
+    risks(name).next().is_some()
+}
+
+/// Whether all that is risky about a name are words that are headings as well:
+/// "Pay, résumé and odds", "Job post", "Format". What only unfolds something
+/// and is called that is no cause for alarm. "Submit" always is.
+fn is_heading_too(name: &str) -> bool {
+    risks(name).all(|r| HEADINGS_TOO.contains(&r))
+}
+
+fn risks(name: &str) -> impl Iterator<Item = &'static str> {
     let words = name
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -1484,7 +1499,10 @@ fn risky(name: &str) -> bool {
         .collect::<Vec<_>>()
         .join(" ");
     let padded = format!(" {words} ");
-    RISKY.iter().any(|r| padded.contains(&format!(" {r} ")))
+    RISKY
+        .iter()
+        .copied()
+        .filter(move |r| padded.contains(&format!(" {r} ")))
 }
 
 /// Whether opening this (lower-case) target could run something unexpected:
@@ -1712,6 +1730,16 @@ mod tests {
         }
         for name in ["Sender details", "Postpone", "Seven", "Next", "Save draft"] {
             assert!(!risky(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_words_that_are_headings_too_may_be_let_off() {
+        for name in ["Pay, résumé and odds", "Job post", "Format"] {
+            assert!(risky(name) && is_heading_too(name), "{name}");
+        }
+        for name in ["Submit", "Delete post", "Place order", "Pay and submit"] {
+            assert!(risky(name) && !is_heading_too(name), "{name}");
         }
     }
 

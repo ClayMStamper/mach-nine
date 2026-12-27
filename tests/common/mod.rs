@@ -343,6 +343,8 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<(String, Value)>>) {
             .replace("__QUERY__", &query)
     } else if path.starts_with("/modern/") {
         include_str!("../ground/modern.html").to_string()
+    } else if path == "/panel" {
+        include_str!("../ground/panel.html").into()
     } else if let Some(about) = path.strip_prefix("/desk/") {
         // A page that is only there to be found: `/desk/<title>/<words>`.
         let (title, words) = about.split_once('/').unwrap_or((about, ""));
@@ -512,6 +514,15 @@ pub struct Reply {
 impl Tools {
     /// `allowed` seeds the permissions a user would have granted by hand.
     pub fn start(allowed: &str) -> Self {
+        Self::begin(allowed, 2)
+    }
+
+    /// One whose questions stay open for this many seconds.
+    pub fn patient(seconds: u32) -> Self {
+        Self::begin("", seconds)
+    }
+
+    fn begin(allowed: &str, seconds: u32) -> Self {
         let stamp = std::time::SystemTime::UNIX_EPOCH
             .elapsed()
             .unwrap()
@@ -521,11 +532,22 @@ impl Tools {
         std::fs::write(home.join("allowed.txt"), allowed).unwrap();
         std::fs::write(home.join("turn"), "1").unwrap();
         let case = Case::open();
-        let mut child = mach9()
+        // Started hidden, as Claude does it.
+        let exe = Path::new(env!("CARGO_BIN_EXE_mach9"));
+        let mut hidden = mach9();
+        let as_is = std::mem::replace(
+            &mut hidden,
+            Command::new(exe.with_file_name("examples").join("hidden.exe")),
+        );
+        for (name, value) in as_is.get_envs() {
+            hidden.env(name, value.unwrap_or_default());
+        }
+        let mut child = hidden
+            .arg(exe)
             .arg("mcp")
             .env("MACH9_DIR", &home)
             .env("MACH9_HOME", &home)
-            .env("MACH9_ASK_SECONDS", "2")
+            .env("MACH9_ASK_SECONDS", seconds.to_string())
             .env("MACH9_LOOP", "1")
             .env("MACH9_TRACE", &case.folder)
             .stdin(Stdio::piped())

@@ -385,6 +385,21 @@ impl Pilot {
             .stdout(Stdio::piped())
             .spawn()?;
         crate::trace::event("hired", json!({"pilot": number, "process": child.id()}));
+        if bar().is_some() {
+            // The app says so for as long as a question is open.
+            let state = state.clone();
+            thread::spawn(move || {
+                let mut told = false;
+                while state.exists() {
+                    let asks = state.join("confirm").exists();
+                    if asks != told {
+                        told = asks;
+                        tell_bar(&json!({"asks": asks}));
+                    }
+                    thread::sleep(Duration::from_millis(150));
+                }
+            });
+        }
         let input = child.stdin.take().expect("stdin is piped");
         let output = child.stdout.take().expect("stdout is piped");
         thread::spawn(move || {
@@ -1001,7 +1016,8 @@ impl Session {
         match event {
             // While the question dialog is up, using the mouse is expected.
             Event::TakeOver(how) => {
-                if self.pilot.state.join("confirm").exists() {
+                // Esc closes the question, and twice also means: stop.
+                if how == Takeover::Mouse && self.pilot.state.join("confirm").exists() {
                     // They are answering it.
                 } else if how == Takeover::Mouse && bar().is_some() && self.busy.is_some() {
                     // Perhaps on the way to the slider. Nothing is lost by it.
@@ -1015,8 +1031,12 @@ impl Session {
             }
             Event::Hotkey if self.busy.is_some() && bar().is_some() => {
                 // Not in the middle of a question, which waits for them already.
-                if !self.pilot.state.join("confirm").exists() {
-                    self.pause(true);
+                match std::fs::read_to_string(self.pilot.state.join("confirm")) {
+                    Err(_) => self.pause(true),
+                    Ok(asker) => {
+                        let question = asker.trim().parse().ok().and_then(overlay::question);
+                        question.into_iter().for_each(overlay::raise);
+                    }
                 }
             }
             Event::Hotkey if self.busy.is_some() => {
