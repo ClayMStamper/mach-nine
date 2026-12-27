@@ -169,12 +169,19 @@ fn write(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> Ou
     // A tab would leave the field, and take the rest of the text with it.
     let text = &text.replace('\t', "    ");
     type_over(ui, id, text)?;
+    // A long text takes a while to arrive on a busy PC. As long as there is more of it
+    // each time, it is on its way.
     let mut last = String::new();
-    if until(400, || {
-        last = ui::value_now(control).unwrap_or_default();
-        took(text, &last)
-    }) {
-        return Ok(());
+    let (start, mut changed) = (Instant::now(), Instant::now());
+    while changed.elapsed() < Duration::from_millis(400) && start.elapsed().as_secs() < 15 {
+        let now = ui::value_now(control).unwrap_or_default();
+        if took(text, &now) {
+            return Ok(());
+        }
+        if now != last {
+            (last, changed) = (now, Instant::now());
+        }
+        sleep(Duration::from_millis(15));
     }
     Err(format!(
         "{label} reads {:?} after typing {text:?}",

@@ -725,10 +725,9 @@ pub fn live_no_longer_than_parent() {
 
 /// Ends a process that has read other windows. The usual way has Windows clear up
 /// its accessibility library first, and that can go round in circles for ever.
-/// All we write is written by then.
+/// Every answer is flushed when it is given. Doing it here would wait for the thread
+/// that answers, and an orphan would stay until its step was over.
 pub fn leave(code: u32) -> ! {
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         let _ = TerminateProcess(GetCurrentProcess(), code);

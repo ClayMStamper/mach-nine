@@ -435,8 +435,11 @@ fn the_model_and_the_effort_can_be_picked() {
     app.enter("again");
     app.answers("Twice.");
     assert_eq!(app.minds().len(), 3, "nobody new was started");
-    // Escape changes nothing.
-    let menu = app.menu(App::pill);
+    // Escape changes nothing. With an answer under it the row is elsewhere, so by keys.
+    let menu = app.menu(|a| {
+        let alt = LPARAM(1 << 29);
+        let _ = unsafe { PostMessageW(Some(a.edit), WM_SYSKEYDOWN, WPARAM(b'M' as usize), alt) };
+    });
     let _ = unsafe { PostMessageW(Some(app.window), WM_KEYDOWN, WPARAM(27), LPARAM(0)) };
     wait_for("the menu to go", 3, || {
         !unsafe { IsWindowVisible(menu) }.as_bool()
