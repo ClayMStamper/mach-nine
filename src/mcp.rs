@@ -1078,7 +1078,9 @@ impl Server {
             // Never spend more than a third of the time looking.
             sleep((look.elapsed() * 2).clamp(ms(40), ms(1000)));
         }
-        let state = if gone {
+        let state = if away.is_some() && gone {
+            "has only just gone, and may come back,"
+        } else if gone {
             "is still on screen"
         } else {
             "did not appear"

@@ -188,6 +188,7 @@ for `done`. Put `ask`, `failed` and `uncertain` first, with what the user has to
 | You see | Do this |
 | --- | --- |
 | `Another Mach Nine is open` | Something is running, perhaps in their Mach Nine app. Wait for it, or ask the user. Do not kill one you did not start |
+| It seems to hang after a press | It may be waiting for the user, who has a question on their screen. Tell them: Ctrl+Alt+9 brings it to the front. Do not stop it |
 | `nobody was there to approve` | The user was away. Run it again when they are back |
 | `will not come to the front` | A window run as administrator, such as an installer, may be in the way. Ask the user to close it |
 | `Claude CLI` could not start | The user must install `claude`, or sign in to it |

@@ -138,6 +138,20 @@ their forms.
 | Asked about a spot while its page moves, Edge goes on giving the old answer for that very spot, for good. Yes, No and the entries of lists were "covered" by nothing, mostly below full speed | It asks only once the page is at rest, and then about other spots on the same button, with more proof | the same |
 | Trying other spots could press what lies on top | It never did in 12 tries at each speed | `hosted`: what_is_under_a_veil_is_not_pressed |
 
+## A question nobody could see
+
+In 1.0.1 a task froze on a heading called "Pay, resume and odds".
+
+| What goes wrong | What it does | Test |
+| --- | --- | --- |
+| **The question whether something may be pressed is hidden.** Claude starts its tools hidden, and Windows applies that to the first dialog they open. A single task has no time limit for an answer, so it waited for ever | A guard outside of the dialog brings it into sight within a third of a second, however it came to be hidden | `ground`: a_real_payment_is_asked_about_in_sight_and_given_up_in_time; `bar`: a_question_never_waits_unseen |
+| The question opens on another screen than the work | It opens over the window it is about | the same |
+| It gets lost behind something | The app says "Needs your answer", and Ctrl+Alt+9 brings it to the front | `bar`: a_question_never_waits_unseen |
+| Esc twice does nothing while a question is open | It stops everything, the question too | `ground`: stopping_everything_closes_the_question |
+| A heading that only unfolds something counts as a payment, because it begins with "Pay" | "Pay", "post", "format" and "transfer" are let off if all the press does is unfold. "Submit" and the like never are | `ground`: a_heading_that_only_unfolds_is_no_payment |
+| The tests answered a question that could not be seen, and passed | They start the tools hidden, as Claude does, and answer only what is in sight | all of them |
+| A tool server stays behind at the end and keeps a processor core busy, caught in the clean-up of the accessibility library | It leaves without that clean-up | `faults`: a_tool_server_is_gone_when_nobody_asks_any_more |
+
 ## Known and left
 
 - One application showed no confirmation after Submit, and its form was still there two

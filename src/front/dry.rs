@@ -24,7 +24,7 @@ pub fn run(options: &Options) -> i32 {
     match found {
         Ok(out) if out.status.success() => {
             let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            println!("Claude CLI: {version} · {}", options.model);
+            println!("Claude CLI: {version} · {}", options.mind.tell());
         }
         _ => wrong.push("the Claude CLI does not start: install it, or set MACH9_CLAUDE".into()),
     }

@@ -60,7 +60,19 @@ impl Hands {
 }
 
 fn is_interrupt(message: &Value) -> bool {
-    message["type"] == "control_request"
+    message["type"] == "control_request" && message["request"]["subtype"] == "interrupt"
+}
+
+/// Which model and effort it is told to be, for the test to read.
+fn become_like(what: &str) {
+    let script = std::env::var("UNDERSTUDY").unwrap();
+    let file = std::path::Path::new(&script).with_file_name("minds");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap();
+    let _ = writeln!(file, "{what}");
 }
 
 /// Waits, unless told to stop. True if it was.
@@ -82,12 +94,24 @@ fn main() {
     let config: Value = serde_json::from_str(&args[config]).unwrap();
     let script = std::fs::read_to_string(std::env::var("UNDERSTUDY").unwrap()).unwrap();
     let script: Vec<Value> = serde_json::from_str(&script).unwrap();
+    let after = |name: &str| {
+        let at = args.iter().position(|a| a == name).unwrap() + 1;
+        args[at].clone()
+    };
+    become_like(&format!("{} {}", after("--model"), after("--effort")));
     let mut hands = Hands::new(&config);
     let (sender, messages) = channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             if let Ok(message) = serde_json::from_str::<Value>(&line) {
-                let _ = sender.send(message);
+                let asks = &message["request"];
+                match asks["subtype"].as_str() {
+                    Some("set_model") => become_like(asks["model"].as_str().unwrap()),
+                    Some("apply_flag_settings") => {
+                        become_like(asks["settings"]["effortLevel"].as_str().unwrap())
+                    }
+                    _ => drop(sender.send(message)),
+                }
             }
         }
     });

@@ -25,7 +25,8 @@ mach9 install
 
 ## The app
 
-One box at the top of the screen, and a slider for the speed. Type what you want and press
+One box at the top of the screen, a slider for the speed, and a menu for the model and how
+hard it thinks. Type what you want and press
 Enter. The box makes itself small while it works, says what it is doing, and comes back with
 the answer.
 
@@ -37,6 +38,8 @@ the answer.
 | Esc in a paused box, or Esc twice while it works | Stops it |
 | Shift+Enter | A new line |
 | Alt+Left, Alt+Right | Moves the slider without leaving the box |
+| Alt+M, or the button at the right of the slider | Picks the model and the effort. It holds from the next turn on, also for a task that is paused, and nothing you said gets lost |
+| "Needs your answer" | It has asked you something. Ctrl+Alt+9 brings the question to the front |
 
 It is a face for the same program: preferences, permissions and history are shared. When it
 has nothing to do it makes way for a `mach9` started elsewhere. `mach9 uninstall` takes it
@@ -66,6 +69,7 @@ mach9 remember "My resume is D:\me\resume.pdf"
 | `--repeat <n>` | Do the task again and again, until nothing is left or `n` times |
 | `--fast` | Claude Haiku 5.5 instead of Claude Sonnet 5.6. Quicker turns, but it needs more of them: slower on forms |
 | `--model <id>` | Any model the CLI accepts |
+| `--effort <level>` | How hard it thinks: `low` (the usual), `medium`, `high`, `xhigh` or `max`. More is slower |
 | `--pace <speed>` | How fast to go: `1` to `9` for Mach 1 to Mach 9, which is full speed; or `half`, or `30%` |
 | `--no-show` | Leave out the pointer, the frame and the list that show what it does |
 | `--voice` | The hotkey also starts Windows voice typing (Win+H) |
@@ -272,7 +276,7 @@ are not a sandbox.
 | | Skydive | Mach Nine |
 | --- | --- | --- |
 | Operate any app by mouse and keyboard | Yes | Yes |
-| An app of its own | Yes | Yes: a box to type into and a slider |
+| An app of its own | Yes | Yes: a box to type into, a slider, and a menu for the model |
 | Type or talk | Built-in voice | Both, talking only in a terminal so far. Its hearing is weaker; it does not talk back |
 | Summon and stop by hotkey | Yes | Yes |
 | Your input overrides it | Yes | Yes |

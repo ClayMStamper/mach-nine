@@ -17,6 +17,7 @@ mod front;
 mod go;
 mod home;
 mod mcp;
+mod mind;
 mod overlay;
 mod pace;
 mod paint;
@@ -119,7 +120,10 @@ pub fn main() {
     trace::start(role);
     desktop::live_no_longer_than_parent();
     match role {
-        "mcp" => mcp::serve(),
+        "mcp" => {
+            mcp::serve();
+            desktop::leave(0);
+        }
         _ => front::run(args),
     }
 }

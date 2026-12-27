@@ -17,16 +17,17 @@ use serde_json::Value;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, PCSTR, PCWSTR, w};
 
 use crate::front::{BREAK, ORDER};
+use crate::mind::{EFFORTS, MODELS, Mind};
 use crate::paint::{Canvas, Color, Weight, font, monitor_at, scale_at};
 use crate::{desktop, home, pace, trace};
 
@@ -43,6 +44,7 @@ const ICON: PCWSTR = PCWSTR(std::ptr::without_provenance(1));
 const HEARD: u32 = WM_APP + 1;
 const SUMMON: u32 = WM_APP + 2;
 const KEY: u32 = WM_APP + 3;
+const CHOOSE: u32 = WM_APP + 4;
 const ANIMATE: usize = 1;
 const CHORES: usize = 2;
 
@@ -137,6 +139,8 @@ struct Bar {
     answer: HWND,
     mode: Mode,
     slider: Slider,
+    /// Which model does the thinking, and how hard.
+    mind: Mind,
     engine: Option<Engine>,
     started: usize,
     used: Instant,
@@ -362,6 +366,16 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             with(Bar::summon);
             return LRESULT(0);
         }
+        CHOOSE => {
+            // Its menu runs a loop of its own, so the bar must not be held meanwhile.
+            let shown = with(|bar| bar.can_choose().then(|| (bar.mind.clone(), bar.pill())));
+            if let Some((mind, pill)) = shown.flatten()
+                && let Some(mind) = pick(h, &mind, pill)
+            {
+                with(|bar| bar.think_with(mind));
+            }
+            return LRESULT(0);
+        }
         KEY => {
             match VIRTUAL_KEY(w.0 as u16) {
                 VK_RETURN => with(Bar::submit),
@@ -427,6 +441,13 @@ unsafe extern "system" fn in_edit(
         WM_SYSKEYDOWN if [VK_LEFT.0, VK_RIGHT.0].contains(&(w.0 as u16)) => {
             return pass_on(VIRTUAL_KEY(w.0 as u16));
         }
+        // Alt+M opens the choice of model.
+        WM_SYSKEYDOWN if w.0 == VK_M.0 as usize => {
+            let up = unsafe { GetParent(h) }.ok();
+            let _ = unsafe { PostMessageW(up, CHOOSE, WPARAM(0), LPARAM(0)) };
+            return LRESULT(0);
+        }
+        WM_SYSCHAR if w.0 == b'm' as usize || w.0 == b'M' as usize => return LRESULT(0),
         // What the keys above would write besides.
         WM_CHAR if w.0 == 13 && !down(VK_SHIFT) || w.0 == 27 || w.0 == 1 => return LRESULT(0),
         // Ctrl+Backspace takes the last word.
@@ -473,6 +494,70 @@ fn word_before(units: &[u16]) -> usize {
     let end = units.iter().rposition(|u| !space(u)).map_or(0, |at| at + 1);
     let before = units[..end].iter().rposition(space);
     before.map_or(0, |at| at + 1)
+}
+
+/// The menu under the pill. Gives back the new choice, if one was made.
+fn pick(window: HWND, now: &Mind, pill: Area) -> Option<Mind> {
+    const MODEL: usize = 100;
+    const EFFORT: usize = 200;
+    dark_menus();
+    let usual = Mind::default();
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        let title = |name: PCWSTR| AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, name);
+        let list = |first: usize, all: &[(&str, &str)], now: &str, usual: &str| {
+            for (n, (id, name)) in all.iter().enumerate() {
+                let more = if *id == usual { "\tusual" } else { "" };
+                let line = HSTRING::from(format!("{name}{more}"));
+                let _ = AppendMenuW(menu, MF_STRING, first + n, &line);
+            }
+            if let Some(n) = all.iter().position(|(id, _)| *id == now) {
+                let (from, to, at) = (first, first + all.len() - 1, first + n);
+                let how = MF_BYCOMMAND.0;
+                let _ = CheckMenuRadioItem(menu, from as u32, to as u32, at as u32, how);
+            }
+        };
+        let _ = title(w!("Model"));
+        list(MODEL, &MODELS, &now.model, &usual.model);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = title(w!("Effort"));
+        list(EFFORT, &EFFORTS, &now.effort, &usual.effort);
+        let mut at = POINT {
+            x: pill.2 as i32,
+            y: pill.3 as i32 + 4,
+        };
+        let _ = ClientToScreen(window, &mut at);
+        // Without it, a click elsewhere would leave the menu open.
+        let _ = SetForegroundWindow(window);
+        let how = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN | TPM_TOPALIGN;
+        let picked = TrackPopupMenu(menu, how, at.x, at.y, None, window, None).0 as usize;
+        let _ = DestroyMenu(menu);
+        let mut mind = now.clone();
+        match picked {
+            0 => return None,
+            EFFORT.. => mind.effort = EFFORTS.get(picked - EFFORT)?.0.into(),
+            _ => mind.model = MODELS.get(picked.checked_sub(MODEL)?)?.0.into(),
+        }
+        (mind != *now).then_some(mind)
+    }
+}
+
+/// Menus are light unless a program asks, and the only way to ask has no name.
+/// Where it does not exist they stay light, and work the same.
+fn dark_menus() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        const PREFER: usize = 135;
+        const DARK: i32 = 2;
+        let Ok(theme) = LoadLibraryW(w!("uxtheme.dll")) else {
+            return;
+        };
+        let number = PCSTR(std::ptr::without_provenance(PREFER));
+        if let Some(ask) = GetProcAddress(theme, number) {
+            let ask: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(ask);
+            ask(DARK);
+        }
+    });
 }
 
 impl Bar {
@@ -562,6 +647,7 @@ impl Bar {
                     grown: 0.0,
                     held: false,
                 },
+                mind: Mind::for_app(&std::env::args().skip(1).collect::<Vec<_>>()),
                 engine: None,
                 started: 0,
                 used: Instant::now(),
@@ -622,7 +708,50 @@ impl Bar {
 
     fn track(&self) -> Area {
         let y = self.box_height() + self.s(17.0);
-        (self.s(62.0), y, self.size.0 as f32 - self.s(218.0), y + 1.0)
+        (self.s(62.0), y, self.pill().0 - self.s(208.0), y + 1.0)
+    }
+
+    /// Which model and effort, at the end of the row with the slider. Press for more.
+    fn pill(&self) -> Area {
+        let words = Canvas::measure(&self.mind.tell(), self.s(13.0), Weight::Plain);
+        let wide = words.min(self.s(190.0)) + self.s(38.0);
+        let right = self.size.0 as f32 - self.s(12.0);
+        let middle = self.box_height() + self.s(17.0);
+        (
+            right - wide,
+            middle - self.s(13.0),
+            right,
+            middle + self.s(13.0),
+        )
+    }
+
+    fn paint_pill(&self, c: &mut Canvas) {
+        let pill = self.pill();
+        c.fill(pill, self.s(13.0), GROOVE);
+        let words = (pill.0 + self.s(12.0), pill.1, pill.2 - self.s(22.0), pill.3);
+        let size = self.s(13.0);
+        c.text(&self.mind.tell(), words, size, Weight::Plain, WHITE);
+        let (x, y) = (pill.2 - self.s(14.0), (pill.1 + pill.3) / 2.0);
+        let q = self.s(3.4);
+        let t = self.s(1.6);
+        c.stroke((x - q, y - q * 0.5), (x, y + q * 0.5), t, DIM);
+        c.stroke((x + q, y - q * 0.5), (x, y + q * 0.5), t, DIM);
+    }
+
+    fn can_choose(&self) -> bool {
+        self.mode != Mode::Working
+    }
+
+    /// Holds from the next turn on, also for a task that is paused, and nothing
+    /// that was said gets lost.
+    fn think_with(&mut self, mind: Mind) {
+        trace::event("bar", serde_json::json!({"mind": mind.written()}));
+        self.mind = mind;
+        if let Err(error) = self.mind.keep() {
+            self.status = format!("Could not keep that choice: {error}");
+        }
+        self.tell(&format!("{ORDER}mind {}", self.mind.written()));
+        self.arrange();
     }
 
     /// The round buttons at the right end of the box, from the right: close, go,
@@ -643,7 +772,7 @@ impl Bar {
     /// Puts everything where it belongs for what is going on.
     fn arrange(&mut self) {
         let small = self.mode == Mode::Working;
-        let width = self.s(if small { 620.0 } else { 700.0 });
+        let width = self.s(if small { 620.0 } else { 760.0 });
         self.size.0 = width as i32;
         let pad = self.s(18.0);
         let mut height = self.s(38.0);
@@ -737,6 +866,7 @@ impl Bar {
         c.polygon(&shape, 0.0, AMBER);
         self.paint_buttons(&mut c);
         self.paint_slider(&mut c);
+        self.paint_pill(&mut c);
         c
     }
 
@@ -816,7 +946,7 @@ impl Bar {
         let rest = (
             from + wide + self.s(6.0),
             top,
-            self.size.0 as f32 - self.s(10.0),
+            self.pill().0 - self.s(8.0),
             bottom,
         );
         c.text(tells, rest, self.s(12.0), Weight::Plain, DIM);
@@ -834,6 +964,8 @@ impl Bar {
             self.submit();
         } else if self.mode == Mode::Paused && contains(self.button(2), x, y) {
             self.escape();
+        } else if contains(self.pill(), x, y) {
+            let _ = unsafe { PostMessageW(Some(self.window), CHOOSE, WPARAM(0), LPARAM(0)) };
         } else {
             let t = self.track();
             let reach = self.s(17.0);
@@ -1036,6 +1168,7 @@ impl Bar {
         let started = Command::new(&program)
             .arg("--stay")
             .args(std::env::args().skip(1))
+            .args(["--model", &self.mind.model, "--effort", &self.mind.effort])
             .env("MACH9_BAR", (self.window.0 as isize).to_string())
             .env("MACH9_PARENT", std::process::id().to_string())
             .current_dir(std::env::var_os("USERPROFILE").unwrap_or(".".into()))

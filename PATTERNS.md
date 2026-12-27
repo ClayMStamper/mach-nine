@@ -516,3 +516,21 @@ more failures of another kind, all of them after the speed had been turned down.
   as done. Only when the practice page itself said what had been hit did they come to light.
 - **Two guesses at a waiting time were wrong** (60 ms, then 200). Measuring took two minutes:
   up to 525.
+
+**v10, 1.1.0. Asking is only half of it.** It froze on a heading. The live process was read before
+it was closed, and it was not stuck at all: it was waiting, politely and for ever, for an answer to
+a question that Windows had hidden.
+
+- **A question is a promise to be seen.** Everything after "ask when in doubt" had been thought
+  of: what to say, the default, the record of who answered. Not that it might not be there. Now
+  something else than the question itself looks after it.
+- **The understudy was kinder than the real one.** It started the tools in plain sight and
+  answered by message, which works in the dark. A stand-in has to have the faults of what it
+  stands in for.
+- **The alarm was false as well.** Two mistakes met: a word taken for a deed, and a dialog
+  nobody saw. Either alone would have been a nuisance.
+- **The first explanation was wrong.** "Its timer stands still while hidden" fitted all that had
+  been seen, and the first run of a test refuted it: there was no time limit at all.
+- **One choice, one place** (model and effort). Two menus would have been two things to learn.
+  The session behind takes both without starting over, so the choice may come late, also in the
+  middle of a task.

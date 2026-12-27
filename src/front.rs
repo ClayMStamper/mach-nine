@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ears::{self, Heard};
 use crate::home;
+use crate::mind::Mind;
 use crate::{desktop, overlay, pace};
 
 mod dry;
@@ -43,6 +44,7 @@ mach9 say <words>             tell the one that is running something, from anywh
   --repeat <n> <task>   do the task again and again: until nothing is left, or n times
   --fast                use Claude Haiku 5.5: quicker turns, less careful
   --model <id>          any model the Claude CLI accepts (default claude-sonnet-5-6)
+  --effort <level>      how hard it thinks: low (the usual), medium, high, xhigh or max
   --dry-run             check the list, your details and the files they name, and stop
   --one-by-one          in a list, do not open and plan the next page early
   --pace <speed>        how fast to go, so you can follow: 1 to 9 for Mach 1 to Mach 9,
@@ -92,7 +94,7 @@ The user may add something while you work, for this item and those after it. Fol
 You may be given the path that worked on this site last time: the names of its fields and buttons, in order. If you know the answers it needs, take all of it in one act, by name, from the page in front of you through to its `finish`. Include every field it names, even one that is not on the page yet: it comes up once another is answered. Add whatever this page asks beyond it. It is safe to try: the act stops at the first step that does not fit, nothing is sent while a question is new to you, and you are shown what is there instead.";
 
 struct Options {
-    model: String,
+    mind: Mind,
     pace: Option<u32>,
     show: bool,
     voice: bool,
@@ -109,7 +111,7 @@ struct Options {
 
 fn parse(args: Vec<String>) -> Result<Options, String> {
     let mut options = Options {
-        model: "claude-sonnet-5-6".into(),
+        mind: Mind::default(),
         pace: None,
         show: true,
         voice: false,
@@ -131,7 +133,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                 .ok_or(format!("{name} needs a number"))
         };
         match arg.as_str() {
-            "--fast" => options.model = "claude-haiku-5-5".into(),
+            "--fast" => options.mind.model = crate::mind::FAST.into(),
             "--pace" => {
                 let words = args.next().ok_or("--pace needs a speed, such as half")?;
                 let pace = crate::pace::named(&words);
@@ -140,7 +142,12 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             }
             "--no-show" => options.show = false,
             "--repeat" => options.repeat = Some(number("--repeat")?),
-            "--model" => options.model = args.next().ok_or("--model needs a value")?,
+            "--model" => options.mind.model = args.next().ok_or("--model needs a value")?,
+            "--effort" => {
+                let effort = args.next().filter(|e| crate::mind::is_effort(e));
+                options.mind.effort =
+                    effort.ok_or("--effort takes low, medium, high, xhigh or max")?;
+            }
             "--each" => options.each = Some(args.next().ok_or("--each needs a file")?.into()),
             "--like" => {
                 let name = args.next().ok_or("--like needs a name")?;
@@ -364,7 +371,12 @@ impl Pilot {
                 "--output-format",
                 "stream-json",
             ])
-            .args(["--model", &options.model, "--effort", "low"])
+            .args([
+                "--model",
+                &options.mind.model,
+                "--effort",
+                &options.mind.effort,
+            ])
             .args(["--system-prompt", &system])
             .args(["--tools", ""])
             .args(["--mcp-config", &config.to_string(), "--strict-mcp-config"])
@@ -444,6 +456,22 @@ impl Pilot {
     fn interrupt(&mut self) {
         self.say(json!({"type": "control_request", "request_id": "stop",
                         "request": {"subtype": "interrupt"}}));
+    }
+
+    /// Another model or effort from the next turn on. All that was said stays.
+    fn think_with(&mut self, mind: &Mind) {
+        for (id, request) in [
+            (
+                "model",
+                json!({"subtype": "set_model", "model": mind.model}),
+            ),
+            (
+                "effort",
+                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": mind.effort}}),
+            ),
+        ] {
+            self.say(json!({"type": "control_request", "request_id": id, "request": request}));
+        }
     }
 
     /// Has the tool server open a page and read it, while `claude` is still
@@ -723,6 +751,13 @@ impl Session {
         match order {
             "pause" if self.busy.is_some() => self.pause(true),
             "resume" => self.resume(words),
+            "mind" => {
+                if let Some(mind) = Mind::read(words) {
+                    crate::trace::event("mind", json!({"now": mind.written()}));
+                    self.pilot.think_with(&mind);
+                    self.options.mind = mind;
+                }
+            }
             "stop" => {
                 // It may be paused, and then nothing seems to be going on.
                 DRIVING.store(self.busy.is_some(), SeqCst);
@@ -984,7 +1019,7 @@ impl Session {
             let _ = writeln!(
                 file,
                 "{when}\t{}\t{:.1}\t{turns}\t{tokens}\t{:.1}",
-                self.options.model,
+                self.options.mind.model,
                 started.elapsed().as_secs_f32(),
                 acting / 1000.0
             );
@@ -1318,7 +1353,7 @@ fn converse(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Stri
     } else {
         println!(
             "Mach Nine · {} · Ctrl+Alt+9 to summon · `remember: ...` to teach · `exit` to quit",
-            session.options.model
+            session.options.mind.tell()
         );
         if session.options.listen {
             println!("Press Ctrl+Alt+9 and talk. Speech is recognized on this PC.");

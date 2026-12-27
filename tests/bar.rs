@@ -121,6 +121,52 @@ impl App {
     }
 
     /// The middle of the slider's line, with nothing under it.
+    /// Opens the menu under the pill and gives back its window.
+    fn menu(&self, open: impl FnOnce(&Self)) -> HWND {
+        // Other programs keep menus too, hidden, and any of them may come first.
+        let there = || {
+            let mut last = None;
+            loop {
+                let next = unsafe { FindWindowExW(None, last, w!("#32768"), None) }.ok()?;
+                let mut owner = 0;
+                unsafe { GetWindowThreadProcessId(next, Some(&mut owner)) };
+                if owner == self.child.id() && unsafe { IsWindowVisible(next) }.as_bool() {
+                    return Some(next);
+                }
+                last = Some(next);
+            }
+        };
+        open(self);
+        wait_for("the menu", 3, || there().is_some());
+        std::thread::sleep(Duration::from_millis(250));
+        there().unwrap()
+    }
+
+    fn pill(&self) {
+        let ((w, _), y) = (self.size(), self.slider_y());
+        self.mouse(WM_LBUTTONDOWN, w - 40, y);
+        self.mouse(WM_LBUTTONUP, w - 40, y);
+    }
+
+    /// Goes to a line of the open menu by its first letter, and takes it.
+    fn take(&self, menu: HWND, letters: &str) {
+        for c in letters.bytes() {
+            let (key, none) = (WPARAM(c as usize), LPARAM(0));
+            let _ = unsafe { PostMessageW(Some(self.window), WM_KEYDOWN, key, none) };
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let _ = unsafe { PostMessageW(Some(self.window), WM_KEYDOWN, WPARAM(13), LPARAM(0)) };
+        wait_for("the menu to go", 3, || {
+            !unsafe { IsWindowVisible(menu) }.as_bool()
+        });
+    }
+
+    /// All that Claude was told to be, in order.
+    fn minds(&self) -> Vec<String> {
+        let told = std::fs::read_to_string(self.stage.home.join("minds")).unwrap_or_default();
+        told.lines().map(String::from).collect()
+    }
+
     fn slider_y(&self) -> i32 {
         self.size().1 * 71 / 94
     }
@@ -209,6 +255,19 @@ fn a_question_never_waits_unseen() {
     );
 }
 
+/// A page that can be read, to be in front: what the user has there may not be.
+fn page_in_front() -> (Site, Browser) {
+    let site = Site::start();
+    let browser = Browser::open(&site.url("/desk/Behind-the-box/some-words"));
+    wait_for("the page", 8, || {
+        let front = front();
+        windows()
+            .iter()
+            .any(|w| w.handle == front && w.title.contains("Behind"))
+    });
+    (site, browser)
+}
+
 /// Words that are on no screen, not even one that shows this file.
 fn nowhere() -> String {
     format!(
@@ -225,6 +284,7 @@ fn finish(say: &str) -> Value {
 #[test]
 #[ignore = "takes the wheel"]
 fn from_the_box_to_the_answer() {
+    let _page = page_in_front();
     let app = App::open(
         json!([
         {"when": "first line\nsecond line", "do": [{"act": [{"do": "wait", "text": nowhere(), "gone": true, "ms": 1800}, finish("Both lines came.")]}]},
@@ -258,6 +318,7 @@ fn from_the_box_to_the_answer() {
 #[test]
 #[ignore = "takes the wheel"]
 fn the_user_can_change_their_mind_on_the_way() {
+    let _page = page_in_front();
     let slow = json!({"do": "wait", "text": nowhere(), "gone": true, "ms": 1000});
     let steps = json!([slow, slow, slow, slow, finish("As it was first said.")]);
     let app = App::open(
@@ -297,7 +358,9 @@ fn the_user_can_change_their_mind_on_the_way() {
 fn the_slider_goes_from_mach_1_to_mach_9() {
     let app = App::open(json!([{"do": [{"act": [finish("ok")]}]}]), &[]);
     let ((w, _), y) = (app.size(), app.slider_y());
-    app.mouse(WM_LBUTTONDOWN, w * 62 / 700, y);
+    app.mouse(WM_LBUTTONDOWN, w * 62 / 760, y);
+    // The notches end where the pill with the model begins.
+    let middle = w * 221 / 760;
     let mut seen = Vec::new();
     let start = Instant::now();
     while app.pace() != "11%" {
@@ -310,13 +373,13 @@ fn the_slider_goes_from_mach_1_to_mach_9() {
             "never Mach 1: {seen:?}, pressed at {y} of {w}"
         );
     }
-    app.mouse(WM_MOUSEMOVE, w * 270 / 700, y + 40);
+    app.mouse(WM_MOUSEMOVE, middle, y + 40);
     wait_for("Mach 5", 2, || app.pace() == "56%");
     app.mouse(WM_MOUSEMOVE, w - 5, y);
     wait_for("Mach 9", 2, || app.pace() == "100%");
     app.mouse(WM_LBUTTONUP, w - 5, y);
     std::thread::sleep(Duration::from_millis(100));
-    app.mouse(WM_MOUSEMOVE, w * 270 / 700, y);
+    app.mouse(WM_MOUSEMOVE, middle, y);
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(app.pace(), "100%", "it has been let go");
     app.enter("go to mach 3");
@@ -325,6 +388,61 @@ fn the_slider_goes_from_mach_1_to_mach_9() {
     // It holds for the next run too, and the box can be told of it from elsewhere.
     let usual = std::fs::read_to_string(app.stage.home.join("pace.txt")).unwrap();
     assert_eq!(usual, "33%");
+}
+
+/// From the menu to the session behind it, also in the middle of a task, and kept
+/// for the next start.
+#[test]
+#[ignore = "takes the wheel"]
+fn the_model_and_the_effort_can_be_picked() {
+    let _page = page_in_front();
+    let slow = json!({"do": "wait", "text": nowhere(), "gone": true, "ms": 2500});
+    let steps = json!([slow, slow, slow, finish("As planned.")]);
+    let app = App::open(
+        json!([{"when": "again", "do": [{"act": [finish("Twice.")]}]},
+            {"when": "go", "do": [{"act": steps}]}]),
+        &[],
+    );
+    let kept = || std::fs::read_to_string(app.stage.home.join("mind.txt")).unwrap_or_default();
+    // Before there is anything behind the box. A model by the mouse, an effort by keys.
+    let menu = app.menu(App::pill);
+    app.take(menu, "O");
+    wait_for("it to be kept", 2, || kept() == "claude-opus-5-6 low");
+    let menu = app.menu(|a| {
+        let alt = LPARAM(1 << 29);
+        let _ = unsafe { PostMessageW(Some(a.edit), WM_SYSKEYDOWN, WPARAM(b'M' as usize), alt) };
+    });
+    app.take(menu, "E");
+    wait_for("it to be kept", 2, || kept() == "claude-opus-5-6 xhigh");
+    app.enter("go");
+    wait_for("working", 5, || app.is_working());
+    wait_for("the session", 5, || !app.minds().is_empty());
+    assert_eq!(
+        app.minds(),
+        ["claude-opus-5-6 xhigh"],
+        "it starts like that"
+    );
+    // Paused, and changed on the way: the same session goes on.
+    std::thread::sleep(Duration::from_millis(900));
+    summon();
+    wait_for("the box", 5, || app.has_box());
+    let menu = app.menu(App::pill);
+    app.take(menu, "H");
+    wait_for("the session to hear", 3, || app.minds().len() == 3);
+    assert_eq!(app.minds()[1..], ["claude-haiku-5-5", "xhigh"]);
+    app.key(VK_RETURN);
+    app.answers("As planned.");
+    app.enter("again");
+    app.answers("Twice.");
+    assert_eq!(app.minds().len(), 3, "nobody new was started");
+    // Escape changes nothing.
+    let menu = app.menu(App::pill);
+    let _ = unsafe { PostMessageW(Some(app.window), WM_KEYDOWN, WPARAM(27), LPARAM(0)) };
+    wait_for("the menu to go", 3, || {
+        !unsafe { IsWindowVisible(menu) }.as_bool()
+    });
+    assert_eq!(kept(), "claude-haiku-5-5 xhigh");
+    assert!(app.has_box() && !app.is_working());
 }
 
 /// Open all day and mostly idle, it must not keep others from the mouse.
@@ -364,7 +482,8 @@ fn pictures_of_the_app() {
     let Some(folder) = std::env::var_os("MACH9_PICTURES").map(std::path::PathBuf::from) else {
         return;
     };
-    let slow = json!({"do": "wait", "text": nowhere(), "gone": true, "ms": 1500});
+    let _page = page_in_front();
+    let slow = json!({"do": "wait", "text": nowhere(), "gone": true, "ms": 2500});
     let app = App::open(
         json!([{"do": [{"act": [slow, slow, finish("Calculator shows 4,183, which is 47 times 89. I left it open.")]}]}]),
         &[("MACH9_SHOW_IN_PICTURES", "1")],
@@ -375,9 +494,9 @@ fn pictures_of_the_app() {
     };
     shot("1-idle");
     let ((w, _), y) = (app.size(), app.slider_y());
-    app.mouse(WM_LBUTTONDOWN, w * 370 / 700, y);
+    app.mouse(WM_LBUTTONDOWN, w * 300 / 760, y);
     shot("2-held");
-    app.mouse(WM_LBUTTONUP, w * 370 / 700, y);
+    app.mouse(WM_LBUTTONUP, w * 300 / 760, y);
     app.write("Open Calculator, work out 47 times 89,\r\nand tell me what it shows");
     shot("3-written");
     app.key(VK_RETURN);
@@ -390,4 +509,8 @@ fn pictures_of_the_app() {
     app.key(VK_RETURN);
     app.answers("4,183");
     shot("6-over");
+    let menu = app.menu(App::pill);
+    picture(menu, &folder.join("7-menu.bmp"));
+    app.take(menu, "H");
+    shot("8-picked");
 }

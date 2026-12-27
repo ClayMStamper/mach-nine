@@ -719,8 +719,21 @@ pub fn live_no_longer_than_parent() {
             }
         }
         crate::trace::event("orphaned", serde_json::json!({"parent": id}));
-        std::process::exit(3);
+        leave(3);
     });
+}
+
+/// Ends a process that has read other windows. The usual way has Windows clear up
+/// its accessibility library first, and that can go round in circles for ever.
+/// All we write is written by then.
+pub fn leave(code: u32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = TerminateProcess(GetCurrentProcess(), code);
+    }
+    std::process::exit(code as i32)
 }
 
 pub fn is_running(id: u32) -> bool {

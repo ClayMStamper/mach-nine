@@ -513,3 +513,38 @@ fn a_window_comes_forward_even_if_windows_refuses() {
     }
     drop(desk);
 }
+
+/// Some tool servers stayed behind for ever, caught in what Windows does at the end.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_tool_server_is_gone_when_nobody_asks_any_more() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let case = Case::open();
+    for n in 0..20 {
+        let mut server = mach9()
+            .arg("mcp")
+            .env("MACH9_TRACE", &case.folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = server.stdin.take().unwrap();
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "see", "arguments": {}}});
+        writeln!(input, "{call}").unwrap();
+        let mut line = String::new();
+        let mut output = BufReader::new(server.stdout.take().unwrap());
+        output.read_line(&mut line).unwrap();
+        assert!(line.contains("result"), "{line}");
+        drop(input);
+        let start = Instant::now();
+        while server.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(3) {
+                let _ = server.kill();
+                panic!("number {n} is still there");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
