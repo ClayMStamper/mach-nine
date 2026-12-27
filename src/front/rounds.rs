@@ -174,6 +174,13 @@ impl Line {
             };
             match route(event, &mut self.waiting) {
                 Some(Event::TakeOver(_) | Event::Hotkey) => return Ok(Prepared::Disturbed),
+                Some(Event::Typed(line)) if line.starts_with(ORDER) => {
+                    // Nothing is under way that could be held: only an end counts.
+                    if line[ORDER.len_utf8()..] == *"stop" {
+                        return Ok(Prepared::Disturbed);
+                    }
+                    session.obey(&line[ORDER.len_utf8()..]);
+                }
                 Some(Event::Typed(words)) if ears::says_stop(&words) => {
                     return Ok(Prepared::Disturbed);
                 }
@@ -199,6 +206,8 @@ impl Line {
         if last.fresh {
             self.warm.push_back(last);
         }
+        session.stepped_up = false;
+        session.context = 0;
         session.held = (!next.told).then_some(next.words);
         session.added = next.added;
         session.total_added = next.added;
@@ -240,7 +249,10 @@ pub fn run(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Strin
         said: VecDeque::new(),
         standing: Vec::new(),
     };
+    let mind = session.options.mind.clone();
     let result = go_through(session, events, &mut line);
+    session.options.mind = mind;
+    session.spare = None;
     // However it ended, the user gets their desktop back.
     DRIVING.store(false, SeqCst);
     // Opened early and never begun: the next run opens them again.
@@ -309,7 +321,24 @@ fn go_through(
     let mut disturbed = false;
     // Put at the end of the list for a second try.
     let mut again = std::collections::HashSet::new();
+    // What the usual mind failed at.
+    let mut for_stronger = VecDeque::new();
     loop {
+        if items.is_empty()
+            && line.waiting.is_empty()
+            && !for_stronger.is_empty()
+            && let Some((model, effort)) = session.options.mind.stuck.take()
+        {
+            session.options.mind = Mind {
+                model,
+                effort,
+                stuck: None,
+            };
+            items = std::mem::take(&mut for_stronger);
+            line.warm.clear();
+            session.spare = None;
+            failures = 0;
+        }
         let (item, window, mut heard);
         if abreast {
             DRIVING.store(true, SeqCst);
@@ -401,6 +430,13 @@ fn go_through(
                 continue;
             };
             let event = match event {
+                Event::Typed(line) if line.starts_with(ORDER) => {
+                    session.obey(&line[ORDER.len_utf8()..]);
+                    if !DRIVING.load(SeqCst) && !session.paused && session.held.take().is_some() {
+                        break json!({"is_error": true});
+                    }
+                    continue;
+                }
                 Event::Typed(words) if !ears::says_stop(&words) => {
                     let words = heed_pace(&words);
                     if !words.is_empty() {
@@ -426,6 +462,7 @@ fn go_through(
                 }
             }
         };
+        let stepped_up = session.stepped_up;
         let undisturbed = session.finish((!result.is_null()).then_some(&result));
         let pressed = session.pilot.state.join("pressed").exists();
         let outcome = session.pilot.read("outcome").unwrap_or_default();
@@ -445,6 +482,20 @@ fn go_through(
             .write(status, &item, &note)
             .map_err(|e| format!("cannot write the ledger: {e}"))?;
         println!("  {status}: {note}");
+        failures = if status == "failed" { failures + 1 } else { 0 };
+        // Nothing was sent, and there is a stronger mind that has not tried: at the end
+        // of the list it gets the item from the start.
+        if status == "failed"
+            && each
+            && !stepped_up
+            && failures < 3
+            && let Some(stronger) = &session.options.mind.stuck
+        {
+            println!("  ↑ again later, with {}", mind::in_words(stronger));
+            close(window);
+            for_stronger.push_back(item);
+            continue;
+        }
         // A window still open at the end is one that needs the user.
         if status == "done" {
             close(window);
@@ -455,7 +506,6 @@ fn go_through(
             break;
         }
         tally.push((status, item));
-        failures = if status == "failed" { failures + 1 } else { 0 };
         if !undisturbed {
             println!("\nStopped. Run the same command to carry on where this left off.");
             break;
@@ -465,7 +515,9 @@ fn go_through(
             break;
         }
     }
+    tally.extend(for_stronger.into_iter().map(|item| ("failed", item)));
     println!();
+    session.tally.clear();
     for status in ["done", "ask", "uncertain", "failed", "stopped"] {
         let these: Vec<&str> = tally
             .iter()
@@ -474,6 +526,12 @@ fn go_through(
             .collect();
         if !these.is_empty() {
             println!("{} {status}", these.len());
+            let named = if status == "done" {
+                String::new()
+            } else {
+                format!(": {}", these.join(", "))
+            };
+            session.tally += &format!("{} {status}{named}. ", these.len());
             if status != "done" {
                 these.iter().for_each(|item| println!("  {item}"));
             }

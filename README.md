@@ -67,7 +67,9 @@ mach9 remember "My resume is D:\me\resume.pdf"
 | `--listen` | Talk to it. See below |
 | `--like <name>` | Go by what you showed it under that name. Works with lists too |
 | `--repeat <n>` | Do the task again and again, until nothing is left or `n` times |
-| `--fast` | Claude Haiku 5.5 instead of Claude Sonnet 5.6. Quicker turns, but it needs more of them: slower on forms |
+| `--profile <name>` | Who thinks, and who takes over when that gets stuck. See below |
+| `--kind <word>` | What to file the run under in `mach9 minds` |
+| `--fast` | Claude Haiku 5.5 instead of Claude Sonnet 5.6. The cheapest by token, and slower on real pages |
 | `--model <id>` | Any model the CLI accepts |
 | `--effort <level>` | How hard it thinks: `low` (the usual), `medium`, `high`, `xhigh` or `max`. More is slower |
 | `--pace <speed>` | How fast to go: `1` to `9` for Mach 1 to Mach 9, which is full speed; or `half`, or `30%` |
@@ -95,6 +97,49 @@ Copy-Item -Recurse -Force skills\mach-nine "$HOME\.claude\skills\"
 Then, in a new session **in the Code tab** of the Claude app, or in `claude` in a terminal:
 "Use Mach Nine to apply to these jobs". An ordinary chat or a Cowork session cannot start
 it: their commands do not run on your PC.
+
+## Spend tokens where they are needed
+
+One model does a task from start to end, and a stronger one takes over only when that gets
+stuck: after two failed calls in one task, or, in a list, by doing a failed item again from
+the start. It never repeats an item that may have been sent.
+
+| Profile | Works | Takes over |
+| --- | --- | --- |
+| `thrifty` | Haiku 5.5, low | Sonnet 5.6, low |
+| `balanced` | Sonnet 5.6, low | Sonnet 5.6, high |
+| `careful` | Sonnet 5.6, high | Opus 5.6, high |
+
+Pick one in the app's menu or with `--profile`. Your own go into `~/.mach9/profiles.txt`, one
+on a line: `Forms: haiku medium > sonnet medium`. `mach9 minds` shows how each has done on
+your PC, by kind of task: how many went well, misfires, time, turns and tokens.
+
+What costs most is not the model but a conversation that grows, since every turn reads all of
+it again. So a task for three or more separate items, given to the app in one sentence, is
+drawn up as a list and each item gets a fresh start. A new task after a long one starts
+afresh too, and is told in two lines what came before.
+
+Why not one model that directs others? It was measured (`tools/minds`, twelve practice jobs,
+prices of December 2026). Each job had its own fresh start except where jobs were directed:
+
+| | Right | Tokens read, a job | Time, a job | Cost, a job |
+| --- | --- | --- | --- | --- |
+| Haiku alone | 48 of 48 | 13,400 | 6.5 s | 0.07 cents |
+| Sonnet alone | 48 of 48 | 11,000 | 7.3 s | 0.74 cents |
+| Opus directs Sonnet | 24 of 24 | 20,400 | 13.1 s | 2.58 cents |
+| Opus directs Haiku | 22 of 24, 2 not sent | 16,900 | 9.1 s | 1.43 cents |
+| Sonnet directs Haiku | 23 of 24, 1 sent twice | 24,200 | 11.5 s | 0.81 cents |
+
+These forms are simulated: no mouse, no browser and no pictures. In a real browser, on the
+practice site, twelve applications with each profile:
+
+| | Right | Took over | Tokens read, a job | Median time, a job |
+| --- | --- | --- | --- | --- |
+| `thrifty` | 12 of 12 | 4 times | 10,700 | 9.4 and 12.7 s |
+| `balanced` | 12 of 12 | never | 5,800 | 7.0 and 8.9 s |
+
+So `balanced` reads the least and is the fastest. `thrifty` reads nearly twice as much, most of
+it with a model whose tokens cost a twentieth.
 
 ## Watch it work
 
@@ -199,7 +244,9 @@ Plain text in `~/.mach9`, yours to read and edit:
 | `paths/` | The way through each site that worked: names of fields and buttons, and what drop-downs offer. Never your answers. Delete a file to forget it |
 | `shown/` | What you showed it with `watch`, values included |
 | `browser.txt` | Optional: which browser to open pages with |
-| `runs.tsv` | Time, turns and tokens of every run |
+| `runs.tsv` | Time, turns, tokens, model and end of every run. `mach9 minds` sums it up |
+| `profiles.txt` | Your own profiles, if any |
+| `lists/` | Lists drawn up from a task in the app, each with its ledger |
 | `log/` | What each part did and how long it took, for when something goes wrong. Names of steps, fields and programs, never what was typed or read. The last 60 files |
 
 Do not keep passwords there. It never types them, and what is in the `.md` files
@@ -276,7 +323,7 @@ are not a sandbox.
 | | Skydive | Mach Nine |
 | --- | --- | --- |
 | Operate any app by mouse and keyboard | Yes | Yes |
-| An app of its own | Yes | Yes: a box to type into, a slider, and a menu for the model |
+| An app of its own | Yes | Yes: a box to type into, a slider, and a menu for models and profiles |
 | Type or talk | Built-in voice | Both, talking only in a terminal so far. Its hearing is weaker; it does not talk back |
 | Summon and stop by hotkey | Yes | Yes |
 | Your input overrides it | Yes | Yes |

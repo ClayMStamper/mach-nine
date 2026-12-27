@@ -30,3 +30,10 @@ dev	1	true	9.5	9.4s · 3 turns · 12.5k tokens · 3.2s acting
 dev	1	true	10.2	10.1s · 3 turns · 12.5k tokens · 3.6s acting
 dev	1	true	10.0	9.9s · 3 turns · 12.5k tokens · 3.3s acting
 dev	1	true	10.8	10.7s · 3 turns · 12.7k tokens · 3.5s acting
+dev	1	true	9.7	9.6s · 3 turns · 13.3k tokens · 3.4s acting
+v1.2b	1	true	10.1	10.0s · 3 turns · 14.0k tokens · 3.5s acting
+v1.2b	2	true	13.3	13.2s · 3 turns · 14.1k tokens · 3.5s acting
+v1.2b	3	true	12.2	12.2s · 3 turns · 14.0k tokens · 3.5s acting
+v1.2b	4	true	10.4	10.3s · 3 turns · 14.0k tokens · 3.5s acting
+v1.2b	5	true	11.2	11.1s · 3 turns · 14.0k tokens · 3.5s acting
+v1.2b	6	true	10.3	10.2s · 3 turns · 14.0k tokens · 3.5s acting

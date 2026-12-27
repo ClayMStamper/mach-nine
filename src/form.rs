@@ -346,6 +346,22 @@ fn meant(names: &[&str], text: &str) -> Option<usize> {
     if let Some(longer) = only(&begins) {
         return Some(longer);
     }
+    // There are many ways of not saying, and they all say the same.
+    let unsaid = |s: &str| {
+        let ways = [
+            "decline",
+            "prefer not",
+            "rather not",
+            "not wish to",
+            "not want to",
+        ];
+        ways.iter().any(|way| s.contains(way))
+    };
+    if unsaid(&wanted)
+        && let Some(same) = only(&unsaid)
+    {
+        return Some(same);
+    }
     // "Austin, Texas, United States" means "Austin, Texas". Only for lists of
     // places like this: elsewhere a dropped word can reverse the meaning.
     let parts = |s: &str| {
@@ -699,6 +715,17 @@ mod tests {
         assert_eq!(meant(&gender, "Decline to self-identify"), Some(1));
         // Punctuation alone may be all that tells two apart: then it is neither.
         assert_eq!(meant(&["C", "C#", "C++"], "c-"), None);
+        for way in [
+            "Decline to say",
+            "Prefer not to say",
+            "I do not wish to answer",
+        ] {
+            assert_eq!(meant(&["Male", "Decline To Self Identify"], way), Some(1));
+        }
+        // Not when there are two, nor when it was not asked for.
+        let two = ["Decline to say", "I prefer not to answer", "Male"];
+        assert_eq!(meant(&two, "Rather not"), None);
+        assert_eq!(meant(&["Yes", "I prefer not to answer"], "No"), None);
         assert_eq!(meant(&["C", "C#", "C++"], "C#"), Some(1));
     }
 

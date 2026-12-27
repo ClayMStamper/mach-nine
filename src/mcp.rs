@@ -841,6 +841,29 @@ impl Server {
                 self.note("outcome", &format!("{status}\t{text}"));
                 return Ok(());
             }
+            "list" => {
+                self.heard_out()?;
+                if self.looping {
+                    return Err("this is one item of a list already: do it, then `finish`".into());
+                }
+                let items = step["items"].as_array().map_or(&[][..], Vec::as_slice);
+                let items: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+                let fits = |i: &&str| !i.trim().is_empty() && !i.contains('\n');
+                if items.len() < 2 || !items.iter().all(fits) {
+                    return Err("list needs `items`: two or more, each one line".into());
+                }
+                if !text.contains("{}") {
+                    return Err(
+                        "list needs `text`: the task for one item, with {} in its place".into(),
+                    );
+                }
+                self.note("list", &json!({"items": items, "text": text}).to_string());
+                self.note(
+                    "outcome",
+                    &format!("list\t{} to do, each by itself.", items.len()),
+                );
+                return Ok(());
+            }
             other => return Err(format!("unknown step {other:?}")),
         }
         // Aiming waits for things to hold still; this only lets the input land.
@@ -1538,10 +1561,11 @@ fn tools() -> Value {
                     "steps": {"type": "array", "items": {
                         "type": "object",
                         "properties": {
-                            "do": {"enum": ["fill", "click", "double_click", "right_click", "type", "key", "wait", "open", "focus", "scroll", "drag", "read", "point", "remember", "finish"]},
+                            "do": {"enum": ["fill", "click", "double_click", "right_click", "type", "key", "wait", "open", "focus", "scroll", "drag", "read", "point", "remember", "list", "finish"]},
                             "el": {"type": ["integer", "string"], "description": "control number, or its exact name"},
                             "fields": {"type": "object", "description": "fill: control number (or exact name, or question) to value. Text, true/false, an option's name (also for a group), a list of them, or a full file path for an upload button."},
-                            "text": {"type": "string", "description": "type: the text. key: e.g. ctrl+s. wait: words you are sure will appear, or several joined by ' | ' of which any will do, or none to wait until the page is ready. open: app, file or URL. focus: part of the title of a window or a tab, in any program. read: words to look for, or none for the whole window. point: caption. remember: a lasting preference. finish: proof, words quoted from the screen."},
+                            "text": {"type": "string", "description": "type: the text. key: e.g. ctrl+s. wait: words you are sure will appear, or several joined by ' | ' of which any will do, or none to wait until the page is ready. open: app, file or URL. focus: part of the title of a window or a tab, in any program. read: words to look for, or none for the whole window. point: caption. remember: a lasting preference. list: the task for one item, with {}. finish: proof, words quoted from the screen."},
+                            "items": {"type": "array", "items": {"type": "string"}, "description": "list: one line for each item"},
                             "say": {"type": "string", "description": "finish: one short sentence for the user"},
                             "gone": {"type": "boolean", "description": "wait until the words are gone"},
                             "ms": {"type": "integer", "description": "longest wait"},

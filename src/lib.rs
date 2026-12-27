@@ -99,6 +99,7 @@ pub fn main() {
                 }
             }
         }
+        ["minds"] => return println!("{}", mind::report()),
         ["guide" | "--guide"] => {
             use std::io::Write;
             // Whoever reads it may close the pipe early.

@@ -1,6 +1,6 @@
 [package]
 name = "mach9"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 description = "Fast desktop control for Claude, on top of the Claude CLI"
 repository = "https://github.com/ClayMStamper/mach-nine"

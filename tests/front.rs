@@ -346,3 +346,155 @@ fn a_list_can_be_told_to_stop_from_elsewhere() {
     let said = stage.command(&["say", "hello"]).output().unwrap();
     assert_eq!(said.status.code(), Some(1), "{said:?}");
 }
+
+fn minds(stage: &Stage) -> Vec<String> {
+    let told = std::fs::read_to_string(stage.home.join("minds")).unwrap_or_default();
+    told.lines().map(String::from).collect()
+}
+
+/// Done, with nothing on screen that has to prove it.
+fn said(what: &str) -> Value {
+    json!({"act": [{"do": "finish", "status": "done", "say": what}]})
+}
+
+/// A call that fails at once: there is no such step.
+fn misfire() -> Value {
+    json!({"act": [{"do": "no such step"}]})
+}
+
+#[test]
+#[ignore = "takes the wheel"]
+fn who_is_stuck_twice_makes_way_for_a_stronger_mind() {
+    let stage = Stage::new(json!([
+        {"when": "once", "do": [misfire(), said("First is done.")]},
+        {"when": "twice", "do": [misfire(), misfire(), misfire(), said("Second is done.")]},
+        {"do": [said("Third is done.")]},
+    ]));
+    let shown = stage.play(
+        &["--profile", "thrifty"],
+        &[
+            (700, "once"),
+            (3500, "twice"),
+            (5000, "again"),
+            (3000, "exit"),
+        ],
+    );
+    let (small, big) = ("claude-haiku-5-5", "claude-sonnet-5-6");
+    // One misfire is nothing. After two the other takes over, once, and for that task.
+    assert_eq!(
+        minds(&stage),
+        [&format!("{small} low"), big, "low", small, "low"],
+        "{}",
+        shown.text
+    );
+    assert_eq!(
+        shown.text.matches("takes over").count(),
+        1,
+        "{}",
+        shown.text
+    );
+    let runs = std::fs::read_to_string(stage.home.join("runs.tsv")).unwrap();
+    let last =
+        |n: usize| -> Vec<&str> { runs.lines().nth(n).unwrap().split('\t').skip(7).collect() };
+    assert_eq!(last(0)[..4], ["task", "done", "1", "0"]);
+    assert_eq!(last(1)[..4], ["task", "done", "3", "1"]);
+    assert_eq!(last(2)[..4], ["task", "done", "0", "0"]);
+}
+
+#[test]
+#[ignore = "takes the wheel"]
+fn what_failed_is_done_again_by_a_stronger_mind_but_never_what_was_sent() {
+    let stage = Stage::new(json!([
+        {"when": "bad", "do": [finish("failed", "could not")]},
+        {"when": "pressed", "do": [{"touch": "pressed"}, finish("failed", "no word")]},
+        {"do": [finish("ask", "needs you")]},
+    ]));
+    let list = stage.list("bad\npressed\ngood\n");
+    let shown = stage.play(&["--profile", "thrifty", "--each", &list, "do {}"], &[]);
+    let ledger = stage.ledger();
+    let begun = |item: &str| {
+        ledger
+            .iter()
+            .filter(|(s, i)| s == "started" && i == item)
+            .count()
+    };
+    assert_eq!(
+        (begun("bad"), begun("pressed"), begun("good")),
+        (2, 1, 1),
+        "{}",
+        shown.text
+    );
+    assert_eq!(ledger.last().unwrap().0, "failed");
+    assert_eq!(minds(&stage).last().unwrap(), "claude-sonnet-5-6 low");
+    // It is reported once.
+    assert!(shown.text.contains("1 failed\n  bad"), "{}", shown.text);
+    // Without a stronger one there is no second try.
+    let stage = Stage::new(json!([{"do": [finish("failed", "could not")]}]));
+    let list = stage.list("bad\n");
+    stage.play(&["--each", &list, "do {}"], &[]);
+    assert_eq!(
+        stage
+            .ledger()
+            .iter()
+            .filter(|(s, _)| s == "started")
+            .count(),
+        1
+    );
+}
+
+#[test]
+#[ignore = "takes the wheel"]
+fn a_long_conversation_is_not_carried_into_the_next_task() {
+    let script = json!([
+        // It is told in short what came before.
+        {"when": "The answer was: The first.", "do": [said("The second, knowing the first.")]},
+        {"when": "one", "do": [said("The first.")]},
+        {"do": [said("The second, knowing nothing.")]},
+    ]);
+    for (long, says, sessions) in [
+        ("50", "knowing the first", 2),
+        ("5000", "knowing nothing", 1),
+    ] {
+        let mut stage = Stage::new(script.clone());
+        stage.env.push(("MACH9_LONG".into(), long.into()));
+        let shown = stage.play(&[], &[(700, "one"), (2500, "two"), (3500, "exit")]);
+        assert!(shown.text.contains(says), "{long}: {}", shown.text);
+        assert_eq!(minds(&stage).len(), sessions, "{long}");
+    }
+}
+
+#[test]
+#[ignore = "takes the wheel"]
+fn a_task_for_many_is_handed_on_as_a_list() {
+    let stage = Stage::new(json!([
+        // It is told the old task as well, so this comes first.
+        {"when": "3 ask: bird, fish, cat", "do": [said("I know how it went.")]},
+        {"when": "do them all", "do": [
+            {"act": [{"do": "list", "text": "no place for it", "items": ["a", "b"]}]},
+            {"act": [{"do": "list", "text": "Do {} for Ada.", "items": ["bird", "fish", "cat"]}]}]},
+        {"when": "Do fish for Ada.", "do": [finish("ask", "fish needs you")]},
+        // An item cannot be made into a list again.
+        {"when": "Do cat for Ada.", "do": [
+            {"act": [{"do": "list", "text": "{}", "items": ["x", "y"]}]}, finish("ask", "cat needs you")]},
+        {"when": "Do bird for Ada.", "do": [finish("ask", "bird needs you")]},
+        {"do": [said("I know nothing.")]},
+    ]));
+    let shown = stage.play(
+        &[],
+        &[
+            (700, "do them all"),
+            (9000, "how did it go?"),
+            (3000, "exit"),
+        ],
+    );
+    for part in [
+        "with {} in its place",
+        "3 to do",
+        "already: do it",
+        "3 ask",
+        "I know how it went.",
+    ] {
+        assert!(shown.text.contains(part), "no {part:?} in {}", shown.text);
+    }
+    assert_eq!(shown.code, 0);
+}

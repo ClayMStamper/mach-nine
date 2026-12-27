@@ -22,12 +22,13 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCSTR, PCWSTR, w};
 
 use crate::front::{BREAK, ORDER};
-use crate::mind::{EFFORTS, MODELS, Mind};
+use crate::mind::{self, EFFORTS, MODELS, Mind};
 use crate::paint::{Canvas, Color, Weight, font, monitor_at, scale_at};
 use crate::{desktop, home, pace, trace};
 
@@ -500,6 +501,16 @@ fn word_before(units: &[u16]) -> usize {
 fn pick(window: HWND, now: &Mind, pill: Area) -> Option<Mind> {
     const MODEL: usize = 100;
     const EFFORT: usize = 200;
+    const PROFILE: usize = 300;
+    const STUCK: usize = 400;
+    const NOBODY: usize = 499;
+    const EDIT: usize = 500;
+    let profiles = mind::profiles();
+    // Who may take over: any but the smallest, not at efforts that take minutes.
+    let stronger = MODELS.iter().filter(|(id, _)| *id != mind::FAST);
+    let stronger: Vec<(String, String)> = stronger
+        .flat_map(|(id, _)| ["low", "medium", "high"].map(|e| (id.to_string(), e.to_string())))
+        .collect();
     dark_menus();
     let usual = Mind::default();
     unsafe {
@@ -517,11 +528,38 @@ fn pick(window: HWND, now: &Mind, pill: Area) -> Option<Mind> {
                 let _ = CheckMenuRadioItem(menu, from as u32, to as u32, at as u32, how);
             }
         };
+        let _ = title(w!("Profile"));
+        for (n, (name, mind)) in profiles.iter().enumerate() {
+            let then = mind.stuck.as_ref();
+            let then = then.map_or(String::new(), |t| format!(", then {}", mind::in_words(t)));
+            let who = mind::in_words(&mind.first());
+            let line = HSTRING::from(format!("{name}\t{who}{then}"));
+            let on = if mind == now { MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, on, PROFILE + n, &line);
+        }
+        let _ = AppendMenuW(menu, MF_STRING, EDIT, w!("Write your own..."));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = title(w!("Model"));
         list(MODEL, &MODELS, &now.model, &usual.model);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = title(w!("Effort"));
         list(EFFORT, &EFFORTS, &now.effort, &usual.effort);
+        if let Ok(more) = CreatePopupMenu() {
+            let on = |yes: bool| if yes { MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(more, on(now.stuck.is_none()), NOBODY, w!("Nobody"));
+            for (n, who) in stronger.iter().enumerate() {
+                let line = HSTRING::from(mind::in_words(who));
+                let _ = AppendMenuW(more, on(now.stuck.as_ref() == Some(who)), STUCK + n, &line);
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            // It goes with the menu that it hangs from.
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                more.0 as usize,
+                w!("Who takes over when stuck"),
+            );
+        }
         let mut at = POINT {
             x: pill.2 as i32,
             y: pill.3 as i32 + 4,
@@ -535,6 +573,14 @@ fn pick(window: HWND, now: &Mind, pill: Area) -> Option<Mind> {
         let mut mind = now.clone();
         match picked {
             0 => return None,
+            EDIT => {
+                let file = HSTRING::from(mind::profiles_file().ok()?.as_path());
+                ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL);
+                return None;
+            }
+            NOBODY => mind.stuck = None,
+            STUCK.. => mind.stuck = Some(stronger.get(picked - STUCK)?.clone()),
+            PROFILE.. => mind = profiles.get(picked - PROFILE)?.1.clone(),
             EFFORT.. => mind.effort = EFFORTS.get(picked - EFFORT)?.0.into(),
             _ => mind.model = MODELS.get(picked.checked_sub(MODEL)?)?.0.into(),
         }
@@ -1168,7 +1214,7 @@ impl Bar {
         let started = Command::new(&program)
             .arg("--stay")
             .args(std::env::args().skip(1))
-            .args(["--model", &self.mind.model, "--effort", &self.mind.effort])
+            .args(["--mind", &self.mind.written()])
             .env("MACH9_BAR", (self.window.0 as isize).to_string())
             .env("MACH9_PARENT", std::process::id().to_string())
             .current_dir(std::env::var_os("USERPROFILE").unwrap_or(".".into()))

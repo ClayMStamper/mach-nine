@@ -534,3 +534,27 @@ a question that Windows had hidden.
 - **One choice, one place** (model and effort). Two menus would have been two things to learn.
   The session behind takes both without starting over, so the choice may come late, also in the
   middle of a task.
+
+**v11, 1.2.0. Level of detail.** The request was to spend tokens where they are needed: a large
+model to direct, a small one to do. The aim was right and the shape was not.
+
+- **The hand-over is the cost.** One who directs has to be told, to tell, and to be told again.
+  On twelve practice jobs that took 1.3 to 2.2 times the tokens of one model with a fresh start for
+  each, and nearly twice the time. Its mistakes were of a new kind, made in between: one job sent
+  twice, two left unsent.
+- **Detail follows trouble, not rank.** What needs a strong mind is not known beforehand, and shows
+  by itself: a call fails, and another. So the small one begins and the strong one takes over in
+  the same conversation, having seen what went wrong.
+- **The large cost was elsewhere.** A real evening in the app read 45 million tokens in 210 turns,
+  up to 380,000 a turn, because all of it was one conversation. Lists had had a fresh start for
+  each item since v2. The app had not, and nobody had looked.
+- **The larger model was the one that made things up.** Asked why the applicant wanted the job,
+  Opus wrote a fine answer in their name, four times out of four. The rule had only spoken of facts.
+  With one more sentence it asked, eight times out of eight.
+- **The first marks were unjust.** Four runs were marked wrong for saying they had applied to a
+  company before. All jobs were at one company, and by then they had.
+- **A simulation flatters the small one.** Without a browser Haiku was as fast as Sonnet. On real
+  pages it fell over names that were not there yet and answers that fit two questions, and needed
+  help in four jobs of twelve. The help worked: all twelve were right.
+- **Asking looked like failing.** Haiku left four forms unsent, over a declaration that its
+  instructions did not cover. It had done what it was told, and the test had not said.

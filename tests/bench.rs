@@ -226,7 +226,14 @@ fn a_loop_does_each_job_once() {
 #[test]
 #[ignore = "drives the desktop and uses your Claude plan"]
 fn a_list_of_addresses() {
-    list_run(None);
+    list_run(None, false);
+}
+
+/// The same jobs, asked for in one sentence and not as a list.
+#[test]
+#[ignore = "drives the desktop and uses your Claude plan"]
+fn many_jobs_in_one_sentence() {
+    list_run(None, true);
 }
 
 /// Stopped by hotkey while one round acts and another waits its turn. Going on
@@ -234,10 +241,12 @@ fn a_list_of_addresses() {
 #[test]
 #[ignore = "drives the desktop and uses your Claude plan"]
 fn stopping_a_list_loses_nothing() {
-    list_run(Some(19.0));
+    list_run(Some(19.0), false);
 }
 
-fn list_run(stop_at: Option<f32>) {
+fn list_run(stop_at: Option<f32>, in_a_sentence: bool) {
+    // Such as `--profile thrifty`.
+    let extra = std::env::var("MACH9_ARGS").unwrap_or_default();
     let label = std::env::var("MACH9_LABEL").unwrap_or("dev".into());
     let count: usize = std::env::var("MACH9_RUNS")
         .ok()
@@ -258,7 +267,7 @@ fn list_run(stop_at: Option<f32>) {
          Resume file: {resume}. LinkedIn: https://example.test/ada. Authorized to work in the US: yes. Needs \
          sponsorship, now or later: no. 8 years of experience. Can start 2027-02-01. Engines shipped with: Unreal \
          Engine and Godot only. Why I want to work there: \"I like fast, careful tools.\" Anything else: \"No.\" \
-         Gender: decline to say. No newsletters or other emails. I approve submitting on the practice site 127.0.0.1.")).unwrap();
+         Gender: decline to say. No newsletters or other emails. I confirm that the information is accurate. I approve submitting on the practice site 127.0.0.1.")).unwrap();
     let list = home.join("jobs.txt");
     let items: Vec<String> = (0..count)
         .map(|i| site.url(&format!("/{kind}/{}{i}", 7 + i % 3)))
@@ -272,9 +281,16 @@ fn list_run(stop_at: Option<f32>) {
     std::thread::sleep(std::time::Duration::from_secs(2));
     let start = Instant::now();
     let run = || {
-        let mut child = mach9()
-            .args(["--each", list.to_str().unwrap()])
-            .arg("Complete and submit the job application at {}")
+        let mut child = mach9();
+        child.args(extra.split_whitespace());
+        if in_a_sentence {
+            let links = items.join("\n");
+            child.arg(format!("Apply for these jobs for me:\n{links}"));
+        } else {
+            child.args(["--each", list.to_str().unwrap()]);
+            child.arg("Complete and submit the job application at {}");
+        }
+        let mut child = child
             .env("MACH9_HOME", &home)
             .env("MACH9_ASK_SECONDS", "5")
             .stdin(Stdio::null())
@@ -358,10 +374,13 @@ fn list_run(stop_at: Option<f32>) {
         .unwrap();
     writeln!(
         log,
-        "{label}\t{kind}\t{exact}/{count}\t{times:?}\t{total:.1}"
+        "{label}{}{extra}\t{kind}\t{exact}/{count}\t{times:?}\t{total:.1}",
+        if extra.is_empty() { "" } else { " " }
     )
     .unwrap();
     println!("{exact}/{count} exact, {total:.1}s in all, each {times:?}");
+    let sums = mach9().arg("minds").env("MACH9_HOME", &home).output();
+    println!("{}", String::from_utf8_lossy(&sums.unwrap().stdout));
     for (id, sent) in received.iter().filter(|(_, sent)| !right(sent)) {
         println!("WRONG {id}: {sent}");
     }
@@ -373,7 +392,7 @@ fn list_run(stop_at: Option<f32>) {
         "each exactly right, once"
     );
     // The usual item must not grow slower than a fifth over the best on record.
-    if count >= 5 {
+    if count >= 5 && extra.is_empty() && !in_a_sentence {
         let log = std::fs::read_to_string("tests/bench-list.tsv").unwrap();
         let best = log
             .lines()

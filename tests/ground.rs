@@ -904,7 +904,7 @@ fn a_list_is_read_past_its_edge() {
 
     // A drop-down at the bottom of a frame, with room to show one option of four.
     let (_site, _browser, mut tools) = at_modern("?plain");
-    let r = tools.act(json!([{"do": "fill", "fields": {"Gender": "Decline to say"}}]));
+    let r = tools.act(json!([{"do": "fill", "fields": {"Gender": "Something else"}}]));
     for option in ["Male", "Female", "Non-binary", "Decline To Self Identify"] {
         assert!(
             r.failed && r.text.lines().next().unwrap().contains(option),
@@ -912,7 +912,7 @@ fn a_list_is_read_past_its_edge() {
             r.text
         );
     }
-    let r = tools.act(json!([{"do": "fill", "fields": {"Gender": "Decline to self-identify"}}]));
+    let r = tools.act(json!([{"do": "fill", "fields": {"Gender": "I'd rather not say"}}]));
     assert!(!r.failed, "{}", r.text);
 }
 

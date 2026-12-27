@@ -142,6 +142,11 @@ impl App {
         there().unwrap()
     }
 
+    fn alt_m(&self) {
+        let alt = LPARAM(1 << 29);
+        let _ = unsafe { PostMessageW(Some(self.edit), WM_SYSKEYDOWN, WPARAM(b'M' as usize), alt) };
+    }
+
     fn pill(&self) {
         let ((w, _), y) = (self.size(), self.slider_y());
         self.mouse(WM_LBUTTONDOWN, w - 40, y);
@@ -408,10 +413,7 @@ fn the_model_and_the_effort_can_be_picked() {
     let menu = app.menu(App::pill);
     app.take(menu, "O");
     wait_for("it to be kept", 2, || kept() == "claude-opus-5-6 low");
-    let menu = app.menu(|a| {
-        let alt = LPARAM(1 << 29);
-        let _ = unsafe { PostMessageW(Some(a.edit), WM_SYSKEYDOWN, WPARAM(b'M' as usize), alt) };
-    });
+    let menu = app.menu(App::alt_m);
     app.take(menu, "E");
     wait_for("it to be kept", 2, || kept() == "claude-opus-5-6 xhigh");
     app.enter("go");
@@ -436,15 +438,19 @@ fn the_model_and_the_effort_can_be_picked() {
     app.answers("Twice.");
     assert_eq!(app.minds().len(), 3, "nobody new was started");
     // Escape changes nothing. With an answer under it the row is elsewhere, so by keys.
-    let menu = app.menu(|a| {
-        let alt = LPARAM(1 << 29);
-        let _ = unsafe { PostMessageW(Some(a.edit), WM_SYSKEYDOWN, WPARAM(b'M' as usize), alt) };
-    });
+    let menu = app.menu(App::alt_m);
     let _ = unsafe { PostMessageW(Some(app.window), WM_KEYDOWN, WPARAM(27), LPARAM(0)) };
     wait_for("the menu to go", 3, || {
         !unsafe { IsWindowVisible(menu) }.as_bool()
     });
     assert_eq!(kept(), "claude-haiku-5-5 xhigh");
+    // A profile is a model, an effort and who takes over, all at once.
+    let menu = app.menu(App::alt_m);
+    app.take(menu, "T");
+    let thrifty = "claude-haiku-5-5 low > claude-sonnet-5-6 low";
+    wait_for("it to be kept", 2, || kept() == thrifty);
+    wait_for("the session to hear", 3, || app.minds().len() == 5);
+    assert_eq!(app.minds()[3..], ["claude-haiku-5-5", "low"]);
     assert!(app.has_box() && !app.is_working());
 }
 
@@ -512,10 +518,7 @@ fn pictures_of_the_app() {
     app.key(VK_RETURN);
     app.answers("4,183");
     shot("6-over");
-    let menu = app.menu(|a| {
-        let alt = LPARAM(1 << 29);
-        let _ = unsafe { PostMessageW(Some(a.edit), WM_SYSKEYDOWN, WPARAM(b'M' as usize), alt) };
-    });
+    let menu = app.menu(App::alt_m);
     picture(menu, &folder.join("7-menu.bmp"));
     app.take(menu, "H");
     shot("8-picked");
