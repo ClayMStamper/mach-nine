@@ -39,7 +39,7 @@ fn pace(tools: &Tools, percent: &str) {
 
 /// The windows of the show that are up: where, and whether pictures leave them out.
 fn on_stage(tools: &Tools) -> Vec<(HWND, RECT, u32)> {
-    stage_of(tools.child.id())
+    stage_of(tools.process().unwrap())
 }
 
 fn stage_of(process: u32) -> Vec<(HWND, RECT, u32)> {
@@ -230,7 +230,7 @@ fn the_show_is_not_under_the_pointer() {
     use windows::Win32::UI::Accessibility::*;
     let (_site, _browser, mut tools) = form("");
     let fields = answers(&mut tools);
-    let ours = tools.child.id();
+    let ours = tools.process().unwrap();
     let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done = over.clone();
     let watcher = std::thread::spawn(move || unsafe {

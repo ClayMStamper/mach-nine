@@ -565,6 +565,16 @@ impl Tools {
         }
     }
 
+    /// The tool server itself. `child` is only what started it.
+    pub fn process(&self) -> Option<u32> {
+        let files = std::fs::read_dir(&self.case.folder).ok()?.flatten();
+        let mut names = files.map(|f| f.file_name().to_string_lossy().to_string());
+        names.find_map(|n| {
+            let name = n.strip_suffix("-mcp.jsonl")?;
+            name.rsplit('-').next()?.parse().ok()
+        })
+    }
+
     pub fn call(&mut self, name: &str, arguments: Value) -> Reply {
         let start = Instant::now();
         let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -622,6 +632,14 @@ impl Tools {
 
 impl Drop for Tools {
     fn drop(&mut self) {
+        // It would go on to the end of its step otherwise.
+        if let Some(id) = self.process() {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/PID", &id.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.home);

@@ -512,7 +512,10 @@ fn pictures_of_the_app() {
     app.key(VK_RETURN);
     app.answers("4,183");
     shot("6-over");
-    let menu = app.menu(App::pill);
+    let menu = app.menu(|a| {
+        let alt = LPARAM(1 << 29);
+        let _ = unsafe { PostMessageW(Some(a.edit), WM_SYSKEYDOWN, WPARAM(b'M' as usize), alt) };
+    });
     picture(menu, &folder.join("7-menu.bmp"));
     app.take(menu, "H");
     shot("8-picked");
