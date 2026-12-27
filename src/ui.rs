@@ -1150,6 +1150,12 @@ impl Ui {
         let start = Instant::now();
         let mut nudged = false;
         let mut proofs = 0;
+        // A browser tells late of a page that has scrolled. For that while things are
+        // not where it says, and all its answers agree with one another. Asked then
+        // what is at some spot, it can give that answer for good. So nothing is asked
+        // before the page rests, and if it does not help, then about another spot.
+        let (mut spot, mut misses, mut since) = (0, 0, start);
+        let new = control.kind == "item";
         let mut history = String::new();
         let (x, y) = loop {
             sleep(Duration::from_millis(16));
@@ -1162,46 +1168,70 @@ impl Ui {
             };
             let still = next.rect == control.rect && next.visible;
             control = next;
-            let (x, y) = control.center();
-            // Browsers answer the first time from a rough sketch and look
-            // properly in the background, so only a repeated answer counts.
-            if crate::trace::full() && !still {
-                history += &format!("{:?} {} ", control.rect, control.visible);
+            let rests = still && crate::rest::is_at_rest(control.rect, new);
+            let (x, y) = spot_on(control.rect, spot);
+            if rests {
+                let before = start.elapsed();
+                let lands = self.lands_on(&control, x, y);
+                history += &format!("{lands} {:?}; ", start.elapsed() - before);
+                (proofs, misses) = if lands {
+                    (proofs + 1, 0)
+                } else {
+                    (0, misses + 1)
+                };
+                // Browsers answer the first time from a rough sketch and look
+                // properly in the background, so only a repeated answer counts.
+                // At another spot that begins anew, and there it takes more.
+                let sure = proofs >= 5 && since.elapsed() > Duration::from_millis(150);
+                if proofs == 3 && spot == 0 || sure {
+                    let ms = start.elapsed().as_millis() as u64;
+                    if ms > 200 {
+                        crate::trace::event(
+                            "aimed late",
+                            serde_json::json!({"ms": ms, "kind": control.kind}),
+                        );
+                    }
+                    if spot > 0 {
+                        crate::trace::event("aimed beside", serde_json::json!({"spot": spot}));
+                    }
+                    return Ok((x, y));
+                }
+                if misses == 4 {
+                    (spot, misses, since) = (spot + 1, 0, Instant::now());
+                }
+            } else {
+                history += &format!("{:?} {}; ", control.rect, control.visible);
+                (proofs, misses) = (0, 0);
             }
-            let before = start.elapsed();
-            let lands = self.lands_on(&control, x, y);
-            history += &format!("{lands} {:?}; ", start.elapsed() - before);
-            proofs = if still && lands { proofs + 1 } else { 0 };
-            if proofs == 3 {
-                return Ok((x, y));
-            }
-            // It may be only half in view, with its middle past the edge.
-            if !nudged && start.elapsed() > Duration::from_millis(200) {
+            // It may be only half in view, with its middle past the edge, or under
+            // a bar that stays where it is.
+            let unseen = !control.visible && start.elapsed() > Duration::from_millis(700);
+            if !nudged && (spot == 2 || unseen) {
                 nudged = true;
                 scroll_to(&control);
             }
             // A machine under load answers slowly. Being right twice in a second
-            // is no reason to give up; being wrong all along is.
-            let most = if proofs > 0 { 3000 } else { 1000 };
-            if start.elapsed() > Duration::from_millis(most) {
+            // is no reason to give up; being wrong at one spot after another is.
+            if spot >= 5 || start.elapsed() > Duration::from_millis(3500) {
                 if still {
                     break (x, y);
                 }
                 return Err(format!("{label} will not hold still or come into view"));
             }
         };
-        let under = unsafe {
-            self.uia
-                .ElementFromPoint(POINT { x, y })
-                .and_then(|e| e.CurrentName())
-        };
+        let hit = unsafe { self.uia.ElementFromPoint(POINT { x, y }) };
+        let kind = hit
+            .as_ref()
+            .ok()
+            .and_then(|e| unsafe { e.CurrentControlType() }.ok());
+        let under = hit.and_then(|e| unsafe { e.CurrentName() });
         let under = under.map(|n| text_of(&n)).unwrap_or_default();
         let r = control.rect;
         // Sizes and places only: enough to tell why, and nothing of what it says.
         crate::trace::event(
             "aimed in vain",
             serde_json::json!({"kind": control.kind, "wide": r.right - r.left, "high": r.bottom - r.top,
-                "at": [x, y], "proofs": proofs}),
+                "at": [x, y], "proofs": proofs, "spots": spot + 1, "under": kind.map(|k| k.0)}),
         );
         if crate::trace::may_record(self.window().0 as isize) {
             crate::trace::event("covered", self.who_is_at(&control, x, y));
@@ -1506,6 +1536,17 @@ impl Ui {
         })
     }
 
+    /// The answer that a searching drop-down shows beside its input, which itself
+    /// stays empty. Read from the whole page: it may have been scrolled away.
+    pub fn worn(&self, control: &Control) -> Option<String> {
+        let hint = [UIA_FullDescriptionPropertyId, UIA_HelpTextPropertyId];
+        let hint = hint.map(|id| squash(&string_now(&control.handle, id)));
+        let (_, all) = self.gather();
+        let mut texts = all.iter().filter(|(_, c)| c.kind == "text");
+        let answer = texts.find(|(_, c)| is_worn(control, c, &hint))?;
+        Some(answer.1.name.trim().to_string())
+    }
+
     /// The number of a control found some other way.
     pub fn id_of(&mut self, control: &Control) -> Option<u32> {
         self.refresh();
@@ -1616,6 +1657,7 @@ impl Ui {
             let t = (start.elapsed().as_secs_f64() / over.as_secs_f64().max(0.001)).min(1.0);
             let to = now + (goal - now) * t * t * (3.0 - 2.0 * t);
             // Minus one leaves the other direction as it is.
+            crate::rest::stir(true);
             if unsafe { pattern.SetScrollPercent(-1.0, to) }.is_err() {
                 return scroll_to(control);
             }
@@ -1670,7 +1712,45 @@ fn scroll_goal(page: (f64, f64), at: (f64, f64), now: f64, seen: f64) -> Option<
     ((goal - now).abs() * way / 100.0 > 4.0).then_some(goal)
 }
 
+/// Whether this text is the answer in the box of that drop-down, and not its
+/// label, an invitation to choose, or something of its neighbour.
+fn is_worn(control: &Control, text: &Control, hint: &[String]) -> bool {
+    let (r, t) = (control.rect, text.rect);
+    let level = t.top < r.bottom && t.bottom > r.top;
+    // The answer stands before the place to type, or on it.
+    let inside = t.right > r.left - 40 && t.left < r.right;
+    let (said, name) = (squash(&text.name), squash(&control.name));
+    let invites = [
+        "select",
+        "choose",
+        "pick ",
+        "search",
+        "type ",
+        "enter ",
+        "start typing",
+        "please ",
+    ];
+    level
+        && inside
+        && said.chars().any(char::is_alphanumeric)
+        && !name.starts_with(&said)
+        && !invites.iter().any(|i| said.starts_with(i))
+        && !said.ends_with("...")
+        && !said.ends_with('…')
+        && !hint.contains(&said)
+}
+
+/// The middle of something, or one of a few other places on it.
+fn spot_on(r: RECT, number: u32) -> (i32, i32) {
+    let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    let across = ((r.right - r.left) / 5).min(14);
+    let down = ((r.bottom - r.top) / 5).min(6);
+    let (a, d) = [(0, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)][number as usize % 5];
+    (x + a * across, y + d * down)
+}
+
 pub fn scroll_to(control: &Control) {
+    crate::rest::stir(true);
     unsafe {
         if let Ok(pattern) = control
             .handle
@@ -1682,6 +1762,7 @@ pub fn scroll_to(control: &Control) {
 }
 
 pub fn set_value(control: &Control, value: &str) -> bool {
+    crate::rest::stir(false);
     unsafe {
         control
             .handle
@@ -1752,6 +1833,7 @@ pub fn switch(control: &Control) -> bool {
 }
 
 pub fn focus(control: &Control) -> bool {
+    crate::rest::stir(false);
     unsafe { control.handle.SetFocus().is_ok() }
 }
 
@@ -1866,6 +1948,19 @@ fn property<T>(
         );
         let _ = VariantClear(&mut value);
         out
+    }
+}
+
+/// Asked afresh, for what is not read along with everything else.
+fn string_now(element: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> String {
+    unsafe {
+        let Ok(mut value) = element.GetCurrentPropertyValue(id) else {
+            return String::new();
+        };
+        let inner = &value.Anonymous.Anonymous;
+        let said = (inner.vt == VT_BSTR).then(|| text_of(&inner.Anonymous.bstrVal));
+        let _ = VariantClear(&mut value);
+        said.unwrap_or_default()
     }
 }
 
@@ -2069,6 +2164,26 @@ mod tests {
                 assert!(!host.is_empty() && !host.contains('/'), "{text:?}");
             }
         });
+    }
+
+    #[test]
+    fn spots_stay_on_what_is_pressed() {
+        for (w, h) in [(13, 13), (80, 56), (600, 36), (2, 2)] {
+            let r = RECT {
+                left: 100,
+                top: 200,
+                right: 100 + w,
+                bottom: 200 + h,
+            };
+            assert_eq!(spot_on(r, 0), (100 + w / 2, 200 + h / 2));
+            for n in 0..12 {
+                let (x, y) = spot_on(r, n);
+                assert!(
+                    x >= r.left && x < r.right && y >= r.top && y < r.bottom,
+                    "{n}: {x},{y}"
+                );
+            }
+        }
     }
 
     #[test]

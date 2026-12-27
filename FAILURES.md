@@ -125,6 +125,19 @@ Five were sent on a hosted job site. What went wrong there:
 | The star of a required question is a text of its own, so the question was taken to be "*". It could not be answered by name, and a new one could pass unnoticed at Submit. **Found** | The question is what stands before the star | a_star_of_its_own_is_not_the_question, `ground`: a_form_built_like_the_real_one |
 | It gives up after pressing Submit and the reason is lost. **Found** | The reason is in the ledger | `front`: a_list_takes_directions |
 
+## The second batch of real applications
+
+All in 1.0.0, on Greenhouse and Ashby. The practice form `?hosted` copies how those two build
+their forms.
+
+| What goes wrong | What it does | Test |
+| --- | --- | --- |
+| A required list shows its answer beside an input that stays empty. It counted as unanswered, and Submit was refused for good | The answer is read where it is shown, also when scrolled out of sight. "Select..." is no answer | `hosted`: a_hosted_form_goes_through |
+| The same for a list that shows its answer in some way not thought of yet | Where it is a matter of opinion, the first press is refused and says why, and the second one counts. An empty text field is no matter of opinion | `hosted`: a_list_without_an_answer_is_still_missed, an_empty_field_never_goes_out |
+| **A press lands where the button was before the page scrolled.** Edge tells of new places up to 525 ms late, and until then all its answers agree with each other. The practice page, asked what was hit, named another field | A picture from before each scroll shows whether anything moved. If so, nothing is believed until 620 ms after the last movement; if not, there is no wait | `hosted`: every_press_lands_where_it_was_meant_to |
+| Asked about a spot while its page moves, Edge goes on giving the old answer for that very spot, for good. Yes, No and the entries of lists were "covered" by nothing, mostly below full speed | It asks only once the page is at rest, and then about other spots on the same button, with more proof | the same |
+| Trying other spots could press what lies on top | It never did in 12 tries at each speed | `hosted`: what_is_under_a_veil_is_not_pressed |
+
 ## Known and left
 
 - One application showed no confirmation after Submit, and its form was still there two
@@ -138,6 +151,8 @@ Five were sent on a hosted job site. What went wrong there:
   its way, and Windows hands it on. Typing stops there, and Claude is told to look and put
   it right. Fields that are set directly, which is most of them, are not affected.
 - A field's length limit, as above.
+- Notepad on a busy PC lost a few characters of what was typed, twice in some 15 runs. Once
+  that was noticed and the step failed; once half of an emoji was missing and it was not.
 - In a window that is only pixels, waiting ended too early once in some 250 tries, with a
   blinking caret in it. Claude then gets a picture of the page before and has to look again.
 - The first press on the app's slider went unnoticed once in some 30 runs of its test. It

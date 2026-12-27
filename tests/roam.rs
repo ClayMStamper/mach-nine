@@ -31,7 +31,11 @@ impl Chance {
 
 /// Starts something that goes its own way from there.
 fn launch(program: &str, with: &std::path::Path) {
-    let mut child = Command::new(program).arg(with).spawn().unwrap();
+    use std::process::Stdio;
+    let mut command = Command::new(program);
+    // Left open, it would hold on to our output for as long as it lives.
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = command.arg(with).spawn().unwrap();
     std::thread::spawn(move || child.wait());
 }
 
@@ -286,6 +290,11 @@ fn another_window_of_the_same_program_gets_no_input_either() {
 #[test]
 #[ignore = "drives the desktop"]
 fn a_text_editor_is_a_field_like_any_other() {
+    // All its windows are one program, and what the user has not saved is in there.
+    if windows().iter().any(|w| w.class == "Notepad") {
+        println!("SKIPPED: the user has Notepad open");
+        return;
+    }
     let mut tools = Tools::start("");
     let desk = Desk::clear(&["Notepad"]);
     let file = tools.home.join("mach9-roam-note.txt");
@@ -295,7 +304,13 @@ fn a_text_editor_is_a_field_like_any_other() {
     let r = tools.act(json!([{"do": "read"}]));
     assert!(r.text.contains("okapi77"), "{}", r.text);
     let r = tools.act(json!([{"do": "key", "text": "ctrl+end"}, {"do": "type", "text": "\nsecond line, 漢字 🎉"}, {"do": "key", "text": "ctrl+s"}]));
-    assert!(!r.failed, "{}", r.text);
+    if r.failed {
+        tools.act(
+            json!([{"do": "focus", "text": "mach9-roam-note"}, {"do": "key", "text": "ctrl+s"},
+            {"do": "key", "text": "ctrl+w"}]),
+        );
+        panic!("{}", r.text);
+    }
     std::thread::sleep(Duration::from_millis(500));
     let saved = std::fs::read_to_string(&file)
         .unwrap()
@@ -420,7 +435,8 @@ fn a_frozen_window_holds_nothing_up() {
         .collect();
     println!("{times:?}");
     assert!(
-        times.iter().all(|t| *t < Duration::from_millis(1900)),
+        // Around 2 s with a dozen windows open. It was nine minutes.
+        times.iter().all(|t| *t < Duration::from_millis(3000)),
         "{times:?}"
     );
     let r = tools.act(json!([{"do": "focus", "text": "One"}, {"do": "read"}]));

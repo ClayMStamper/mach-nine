@@ -501,3 +501,18 @@ slowing down is a wait in two places.
 - **A notification stopped everything.** It held the keyboard, and 32 runs in a row could not reach
   their window. Four polite ways to ask were refused, and a click on the title bar was not. Two
   imitations of it were too weak to show the fault; the test now raises a real one.
+
+**v9, 1.0.1. A witness.** Five real sites refused to be submitted. The cause that was reported
+was right: a list that keeps its input empty looked unanswered. The logs of that run had thirty
+more failures of another kind, all of them after the speed had been turned down.
+
+- **Slower was less safe.** At full speed the next press came before the browser had said
+  anything new. With pauses in between it had said something old. A speed is not only how it
+  looks (13c); every speed is another program and has to be tested as one.
+- **All the proofs came from one witness.** Three answers in a row, a place that keeps still:
+  all of it was the browser, repeating itself. The screen is a second witness, and it is never
+  late. Asked together they tell when the first one can be believed.
+- **"It worked" was judged by the one who did it.** The presses that went astray were reported
+  as done. Only when the practice page itself said what had been hit did they come to light.
+- **Two guesses at a waiting time were wrong** (60 ms, then 200). Measuring took two minutes:
+  up to 525.

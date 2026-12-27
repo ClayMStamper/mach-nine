@@ -20,6 +20,7 @@ mod mcp;
 mod overlay;
 mod pace;
 mod paint;
+mod rest;
 mod setup;
 mod show;
 mod trace;

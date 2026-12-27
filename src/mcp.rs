@@ -165,6 +165,8 @@ struct Server {
     way: Option<Vec<(String, Went)>>,
     /// Sites whose path the model has been given.
     guided: Vec<String>,
+    /// Where a press was held back over nothing but doubts, and which.
+    doubted: Option<(String, Vec<String>)>,
     /// What was on the page just before the last final press.
     before_press: Option<String>,
 }
@@ -535,27 +537,51 @@ impl Server {
         let _ = std::fs::remove_file(dir.join("paused"));
     }
 
-    /// Nothing is sent with a hole in it.
+    /// Nothing is sent with a hole in it. But a page may show an answer that it
+    /// does not tell of, or call one wrong that has long been put right. Where
+    /// that is possible, the model looks for itself, and its second press counts.
+    /// The page has the last word anyway: it does not send with a hole either.
     fn complete(&mut self) -> Result<(), String> {
         self.ui.refresh();
-        let mut holes: Vec<(u32, String)> = self
-            .ui
-            .controls
-            .iter()
-            .filter(|(_, c)| {
-                c.invalid && c.is_field()
-                    || c.required && c.value.is_empty() && matches!(c.kind, "edit" | "combobox")
-            })
-            .map(|(id, c)| (*id, format!("[{id}] {:?}", c.name)))
-            .collect();
+        let mut holes: Vec<(u32, String, bool)> = Vec::new();
+        for (id, c) in &self.ui.controls {
+            let empty = c.value.is_empty() && matches!(c.kind, "edit" | "combobox");
+            let wrong = c.invalid && c.is_field();
+            if !(wrong || c.required && empty) {
+                continue;
+            }
+            let list = c.kind == "combobox";
+            let answered = !empty || list && self.ui.worn(c).is_some();
+            if answered && !wrong {
+                continue;
+            }
+            holes.push((*id, format!("[{id}] {:?}", c.name), answered || list));
+        }
         holes.sort();
         if holes.is_empty() {
+            self.doubted = None;
             return Ok(());
         }
-        let list: Vec<String> = holes.into_iter().map(|(_, line)| line).collect();
+        let certain = holes.iter().any(|(_, _, doubtful)| !doubtful);
+        let list: Vec<String> = holes.into_iter().map(|(_, line, _)| line).collect();
+        let named = list.join(", ");
+        let here = Some((self.ui.address.clone(), list));
+        if certain {
+            self.doubted = None;
+            return Err(format!("not pressed: still empty or invalid: {named}"));
+        }
+        if self.doubted == here {
+            trace::event(
+                "pressed in doubt",
+                json!({"fields": here.map(|h| h.1.len())}),
+            );
+            self.doubted = None;
+            return Ok(());
+        }
+        self.doubted = here;
         Err(format!(
-            "not pressed: still empty or invalid: {}",
-            list.join(", ")
+            "not pressed: these look empty or are marked wrong: {named}. Look at the page: \
+             put right what is, and if all of them do show the right answer, press again"
         ))
     }
 
@@ -1547,6 +1573,7 @@ pub fn serve() {
         read_up_to: 0,
         held: Duration::ZERO,
         way: Some(Vec::new()),
+        doubted: None,
         guided: Vec::new(),
         before_press: None,
     };

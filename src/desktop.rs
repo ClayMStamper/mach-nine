@@ -933,6 +933,8 @@ pub fn click(right: bool, times: u32) {
     // With Ctrl held down, a link would open somewhere else.
     free_hands();
     crate::show::press();
+    // What appears because of it may push the rest of the page away.
+    crate::rest::stir(false);
     let (down, up) = if right {
         (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
     } else {
@@ -955,6 +957,7 @@ pub fn drag(from: (i32, i32), to: (i32, i32), glide: Duration) {
 
 /// Positive scrolls up, negative down.
 pub fn scroll(notches: i32) {
+    crate::rest::stir(true);
     send(&[mouse(MOUSEEVENTF_WHEEL, 0, 0, notches * 120)]);
 }
 
@@ -1242,6 +1245,12 @@ pub fn press(combo: &str) -> Result<(), String> {
         let front = unsafe { GetForegroundWindow() };
         if i == 0 && is_elsewhere(front) {
             return Err(format!("{} came to the front", program(front)));
+        }
+        let moves = [
+            VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN, VK_SPACE, VK_TAB,
+        ];
+        if keys.iter().any(|k| moves.contains(k)) {
+            crate::rest::stir(true);
         }
         free_hands();
         let down = keys.iter().map(|&k| keyboard(k, 0, flags(k)));
