@@ -180,7 +180,9 @@ pub fn windows() -> Vec<(HWND, String)> {
             let mut cloaked = 0u32;
             let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
             let tool = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
-            if IsWindowVisible(window).as_bool() && cloaked == 0 && !tool {
+            // The user's own way to talk to us is no place to work in.
+            let ours = class(window) == crate::bar::CLASS;
+            if IsWindowVisible(window).as_bool() && cloaked == 0 && !tool && !ours {
                 let title = title(window);
                 if !title.is_empty() && title != "Program Manager" {
                     list.push((window, title));
@@ -458,6 +460,55 @@ pub fn open_apart(address: &str, slot: usize) -> Result<HWND, String> {
 }
 
 /// Brings a window to the front and makes sure that it is there.
+/// Somewhere on its title bar where a click does nothing but bring it forward: no
+/// tab, no button, and nothing else on top.
+fn bare_title(window: HWND) -> Option<(i32, i32)> {
+    // Being on top is free to all; only the keyboard is not. Topmost and back
+    // again leaves it above the others and no longer than that.
+    unsafe {
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+        }
+        let as_it_is = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let pinned = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, as_it_is);
+        if !pinned {
+            let _ = SetWindowPos(window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, as_it_is);
+        }
+    }
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(window, &mut r) }.ok()?;
+    for y in [16, 10, 24, 32] {
+        for x in (r.left + 12..r.right - 12).rev().step_by(16) {
+            let y = r.top + y;
+            let on_top = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+            if on_top != window {
+                continue;
+            }
+            let at = LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as isize);
+            let mut part = 0;
+            let answered = unsafe {
+                SendMessageTimeoutW(
+                    window,
+                    WM_NCHITTEST,
+                    WPARAM(0),
+                    at,
+                    SMTO_ABORTIFHUNG,
+                    100,
+                    Some(&mut part),
+                )
+            };
+            if answered.0 == 0 {
+                return None;
+            }
+            if part as u32 == HTCAPTION {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
 pub fn bring(window: HWND) -> bool {
     let start = Instant::now();
     let mut around = 0;
@@ -473,7 +524,17 @@ pub fn bring(window: HWND) -> bool {
         if start.elapsed() > Duration::from_millis(100 + 500 * around) {
             around += 1;
             let mut helped = -1;
-            if around % 2 == 1 {
+            // A notification of Windows can hold the keyboard, and then refuses
+            // every request there is. It gives way to a click, as for anybody.
+            let bare = (around >= 3 && !stopped()).then(|| bare_title(window));
+            if let Some((x, y)) = bare.flatten() {
+                helped = 3;
+                move_to(x, y, Duration::ZERO);
+                send(&[
+                    mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0),
+                    mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0),
+                ]);
+            } else if around % 2 == 1 {
                 helped = send_someone_new(window);
             } else {
                 let zoomed = unsafe { IsZoomed(window) }.as_bool();
@@ -702,16 +763,24 @@ pub fn popups(owner: HWND) -> Vec<HWND> {
 }
 
 /// One hand on the wheel: true if no other Mach Nine is driving. Held until
-/// this process ends.
-pub fn take_the_wheel() -> bool {
-    static HELD: OnceLock<bool> = OnceLock::new();
-    let take = || unsafe {
-        match CreateMutexW(None, true, w!("Local\\MachNineDriving")) {
-            Ok(_) => GetLastError() != ERROR_ALREADY_EXISTS,
-            Err(_) => false,
+/// this process ends. Waits this long for another to let go.
+pub fn take_the_wheel(patience: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        unsafe {
+            match CreateMutexW(None, true, w!("Local\\MachNineDriving")) {
+                Ok(wheel) if GetLastError() == ERROR_ALREADY_EXISTS => {
+                    let _ = CloseHandle(wheel);
+                }
+                Ok(_) => return true,
+                Err(_) => {}
+            }
         }
-    };
-    *HELD.get_or_init(take)
+        if start.elapsed() >= patience {
+            return false;
+        }
+        sleep(Duration::from_millis(50));
+    }
 }
 
 // ---------------------------------------------------------------- input
@@ -727,8 +796,28 @@ pub fn act_for(turn: Option<(PathBuf, String)>) {
     *TURN.lock().unwrap_or_else(|e| e.into_inner()) = turn;
 }
 
+/// The window that the step under way is for, and those that were there with it.
+static MEANT: Mutex<Option<(isize, Vec<isize>)>> = Mutex::new(None);
+
+pub fn meant_for(window: Option<(HWND, Vec<isize>)>) {
+    let window = window.map(|(w, there)| (w.0 as isize, there));
+    *MEANT.lock().unwrap_or_else(|e| e.into_inner()) = window;
+}
+
+/// Whether another window that was there all along has taken the place of the one
+/// that this is for. A field of the same name may be waiting in it, with the
+/// keyboard in it already, so nothing but the window itself can tell.
+pub fn is_elsewhere(front: HWND) -> bool {
+    let meant = MEANT.lock().unwrap_or_else(|e| e.into_inner());
+    meant.as_ref().is_some_and(|(window, there)| {
+        front.0 as isize != *window
+            && there.contains(&(front.0 as isize))
+            && !related(front, HWND(*window as *mut _))
+    })
+}
+
 /// Whether the user has stopped us, however deep in some step we are.
-fn stopped() -> bool {
+pub fn stopped() -> bool {
     let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let turn = turn.as_ref();
     turn.is_some_and(|(file, says)| std::fs::read_to_string(file).ok().as_ref() != Some(says))
@@ -841,6 +930,9 @@ pub fn move_to(x: i32, y: i32, glide: Duration) {
 }
 
 pub fn click(right: bool, times: u32) {
+    // With Ctrl held down, a link would open somewhere else.
+    free_hands();
+    crate::show::press();
     let (down, up) = if right {
         (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
     } else {
@@ -962,15 +1054,22 @@ pub fn type_seeing(text: &str, lost: &mut dyn FnMut(&str) -> Option<usize>) -> R
             if stopped() {
                 return Err(TAKEN_OVER.into());
             }
-            let now = unsafe { GetForegroundWindow() };
-            if now != front && !(is_start(now) && is_start(front)) {
-                return Err(format!(
-                    "{} came to the front after {i} of {} characters, so the rest was not typed",
-                    program(now),
-                    units.len()
-                ));
-            }
             sleep(Duration::from_millis(4));
+        }
+        // Before every key: a window can close between any two of them.
+        let now = unsafe { GetForegroundWindow() };
+        if is_elsewhere(now) || now != front && !(is_start(now) && is_start(front)) {
+            // A key that is on its way when a window closes goes to the next one of
+            // the same program, and nothing that is looked at beforehand can tell.
+            let last = match i {
+                0 => "",
+                _ => ". The last character may have landed there: look, and put it right",
+            };
+            return Err(format!(
+                "{} came to the front after {i} of {} characters, so the rest was not typed{last}",
+                program(now),
+                units.len()
+            ));
         }
         i += 1;
         let key = match unit {
@@ -1138,6 +1237,11 @@ pub fn press(combo: &str) -> Result<(), String> {
         }
         if i > 0 {
             sleep(Duration::from_millis(30));
+        }
+        // Only before the first: that one may be what leads somewhere else.
+        let front = unsafe { GetForegroundWindow() };
+        if i == 0 && is_elsewhere(front) {
+            return Err(format!("{} came to the front", program(front)));
         }
         free_hands();
         let down = keys.iter().map(|&k| keyboard(k, 0, flags(k)));

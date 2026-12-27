@@ -51,12 +51,13 @@ pilots get in each other's way.
 mach9 "open calc and work out 47 * 89"             # one task
 mach9 --each jobs.txt "Apply for {}"               # once per line of a file
 mach9 --dry-run --each jobs.txt "Apply for {}"     # check all of it; touches nothing
+mach9 pace 4                                       # how fast from now on: Mach 1 to 9, half, slower
 mach9 trace                                        # what the latest run did, step by step
 mach9 --help                                       # everything else
 ```
 
 Anything that is not an option is a task, and starts at once. When you only want to
-look, use the last three.
+look, use `--dry-run`, `trace` or `--help`.
 
 - **Run it in the background** if your tool has a time limit, and read the output as it
   comes. Allow a few minutes for each item, plus the time the user takes to answer.
@@ -89,6 +90,13 @@ Run that from a second shell. It reaches the item under way, the one being prepa
 that follow, and nothing final is pressed until it has been read. What is already sent stays
 sent. Pass on only what the user said, never an approval. A lasting change also belongs in
 `applications.md`. If it says that nothing took it, no run is under way.
+
+**Speed is the user's choice.** The user sees a pointer and a list of steps on their screen.
+It goes from Mach 1 to Mach 9, which is full speed and the default. If they want to follow
+along, start with `--pace 4` (or `half`), and when they ask for it during a run, use
+`mach9 pace slower`, `mach9 pace 3` or `mach9 pace full`.
+That holds at once, needs no restart, and stays for later runs, so set it back to `full`
+if they wanted it for one run only. `--pace` is for one run.
 
 Outcomes are kept beside the list, in `jobs.ledger.tsv`. Run the same command again to go
 on: it does what is left.
@@ -179,7 +187,7 @@ for `done`. Put `ask`, `failed` and `uncertain` first, with what the user has to
 
 | You see | Do this |
 | --- | --- |
-| `Another Mach Nine is open` | Wait for it, or ask the user. Do not kill one you did not start |
+| `Another Mach Nine is open` | Something is running, perhaps in their Mach Nine app. Wait for it, or ask the user. Do not kill one you did not start |
 | `nobody was there to approve` | The user was away. Run it again when they are back |
 | `will not come to the front` | A window run as administrator, such as an installer, may be in the way. Ask the user to close it |
 | `Claude CLI` could not start | The user must install `claude`, or sign in to it |

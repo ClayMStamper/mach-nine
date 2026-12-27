@@ -495,7 +495,7 @@ impl Drop for Browser {
 
 /// The tool server, spoken to directly: no model, so runs are repeatable.
 pub struct Tools {
-    child: Child,
+    pub child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     pub home: PathBuf,
@@ -723,5 +723,51 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+/// A picture of one of our own windows: what is around it is nobody's business.
+pub fn picture(window: windows::Win32::Foundation::HWND, file: &Path) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    unsafe {
+        let mut r = RECT::default();
+        let _ = GetWindowRect(window, &mut r);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, w, h);
+        let before = SelectObject(dc, bitmap.into());
+        let _ = BitBlt(dc, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY);
+        SelectObject(dc, before);
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        (info.bmiHeader.biWidth, info.bmiHeader.biHeight) = (w, h);
+        (info.bmiHeader.biPlanes, info.bmiHeader.biBitCount) = (1, 32);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        GetDIBits(
+            dc,
+            bitmap,
+            0,
+            h as u32,
+            Some(pixels.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        let mut out = b"BM".to_vec();
+        out.extend((54 + pixels.len() as u32).to_le_bytes());
+        out.extend([0; 4]);
+        out.extend(54u32.to_le_bytes());
+        out.extend(40u32.to_le_bytes());
+        out.extend(w.to_le_bytes());
+        out.extend(h.to_le_bytes());
+        out.extend([1, 0, 32, 0]);
+        out.extend([0; 24]);
+        out.extend(pixels);
+        std::fs::write(file, out).unwrap();
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
     }
 }

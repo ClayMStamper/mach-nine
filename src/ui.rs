@@ -145,7 +145,7 @@ fn mark_of(kind: &str, name: &str) -> u64 {
 pub struct Tab {
     pub window: HWND,
     pub name: String,
-    control: Control,
+    pub control: Control,
 }
 
 /// Buttons of the window itself, not of what is in it.
@@ -389,9 +389,6 @@ fn tabs(uia: &IUIAutomation, cache: &IUIAutomationCacheRequest, window: HWND) ->
 pub struct Ui {
     /// A window to read although another is in front. None means the front.
     pub eyes: Option<HWND>,
-    /// The window a step is meant for, and all that were there when its plan
-    /// began. If that window goes away, one of those must not pass for it.
-    pub meant: Option<(HWND, Vec<isize>)>,
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
     wanted: IUIAutomationCondition,
@@ -483,7 +480,6 @@ impl Ui {
             let items = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &item)?;
             Ok(Ui {
                 eyes: None,
-                meant: None,
                 items,
                 uia,
                 cache,
@@ -521,13 +517,7 @@ impl Ui {
     }
 
     fn is_other(&self, front: HWND) -> bool {
-        let Some((meant, there)) = &self.meant else {
-            return false;
-        };
-        self.eyes.is_none()
-            && front != *meant
-            && there.contains(&(front.0 as isize))
-            && !desktop::related(front, *meant)
+        self.eyes.is_none() && desktop::is_elsewhere(front)
     }
 
     // ------------------------------------------------------------ reading
@@ -1582,6 +1572,66 @@ impl Ui {
         Some(all)
     }
 
+    /// Scrolls whatever a control is in, smoothly, until it is easy to see. This
+    /// asks the page itself: a wheel could turn over the value of a field.
+    /// Says where the control is on the way there.
+    pub fn ease_into_view(&self, control: &Control, over: Duration, tell: &mut dyn FnMut(RECT)) {
+        let scroller = || unsafe {
+            let walker = self.uia.RawViewWalker().ok()?;
+            let mut above = control.handle.clone();
+            for _ in 0..40 {
+                above = walker.GetParentElement(&above).ok()?;
+                let pattern = above
+                    .GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                    .ok()
+                    .filter(|p| p.CurrentVerticallyScrollable().is_ok_and(|v| v.as_bool()));
+                if let Some(pattern) = pattern {
+                    return Some((above, pattern));
+                }
+            }
+            None
+        };
+        let goal = scroller().and_then(|(page, pattern)| unsafe {
+            let (page, at) = (
+                page.CurrentBoundingRectangle().ok()?,
+                control.handle.CurrentBoundingRectangle().ok()?,
+            );
+            let now = pattern.CurrentVerticalScrollPercent().ok()?;
+            let seen = pattern.CurrentVerticalViewSize().ok()?;
+            let tall = |r: RECT| (r.top as f64, r.bottom as f64);
+            let goal = scroll_goal(tall(page), tall(at), now, seen)?;
+            let high = tall(page).1 - tall(page).0;
+            // How far one percent moves things on the screen.
+            let way = (high * 100.0 / seen - high) / 100.0;
+            Some((pattern, now, goal, at, way))
+        });
+        let Some((pattern, now, goal, at, way)) = goal else {
+            if !control.visible {
+                scroll_to(control);
+            }
+            return;
+        };
+        let start = Instant::now();
+        loop {
+            let t = (start.elapsed().as_secs_f64() / over.as_secs_f64().max(0.001)).min(1.0);
+            let to = now + (goal - now) * t * t * (3.0 - 2.0 * t);
+            // Minus one leaves the other direction as it is.
+            if unsafe { pattern.SetScrollPercent(-1.0, to) }.is_err() {
+                return scroll_to(control);
+            }
+            let moved = ((now - to) * way).round() as i32;
+            tell(RECT {
+                top: at.top + moved,
+                bottom: at.bottom + moved,
+                ..at
+            });
+            if t >= 1.0 {
+                return;
+            }
+            sleep(Duration::from_millis(12));
+        }
+    }
+
     /// Options currently offered by any open list, those scrolled out of its
     /// sight included: half a list is worse than none.
     pub fn options(&self) -> Vec<Control> {
@@ -1593,6 +1643,31 @@ impl Ui {
             .filter(|c| c.kind == "item" && !c.name.is_empty() && (c.visible || c.on.is_some()))
             .collect()
     }
+}
+
+/// Where a page has to scroll to so that something at `at` is easy to see, both
+/// in percent of its way, or none if it is easy to see already.
+fn scroll_goal(page: (f64, f64), at: (f64, f64), now: f64, seen: f64) -> Option<f64> {
+    let ((top, bottom), (from, to)) = (page, at);
+    let high = bottom - top;
+    // `seen` is how much of the whole page is in sight, in percent.
+    if high < 1.0 || !(0.1..99.9).contains(&seen) || !(0.0..=100.0).contains(&now) {
+        return None;
+    }
+    let easy = from >= top + high * 0.12 && to <= top + high * 0.72;
+    if easy {
+        return None;
+    }
+    let way = high * 100.0 / seen - high;
+    let middle = (from + to) / 2.0;
+    // Something taller than the page begins at its top.
+    let off = if to - from > high * 0.6 {
+        from - (top + high * 0.1)
+    } else {
+        middle - (top + high * 0.42)
+    };
+    let goal = (now + off * 100.0 / way).clamp(0.0, 100.0);
+    ((goal - now).abs() * way / 100.0 > 4.0).then_some(goal)
 }
 
 pub fn scroll_to(control: &Control) {
@@ -1893,6 +1968,25 @@ fn read(element: &IUIAutomationElement) -> Option<Control> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_scrolls_to_where_a_field_is_easy_to_see() {
+        let page = (100.0, 1100.0);
+        // A quarter of the page is in sight, so it has 3000 to go.
+        assert_eq!(scroll_goal(page, (400.0, 440.0), 0.0, 25.0), None);
+        let goal = scroll_goal(page, (1500.0, 1540.0), 0.0, 25.0).unwrap();
+        let after = 1520.0 - goal * 30.0;
+        assert!((after - 520.0).abs() < 1.0, "{after}");
+        assert_eq!(scroll_goal(page, (9000.0, 9040.0), 50.0, 25.0), Some(100.0));
+        assert_eq!(
+            scroll_goal(page, (90.0, 130.0), 0.0, 25.0),
+            None,
+            "it is at the top"
+        );
+        assert_eq!(scroll_goal(page, (1500.0, 1540.0), 0.0, 100.0), None);
+        assert_eq!(scroll_goal(page, (1500.0, 1540.0), -1.0, 25.0), None);
+        assert_eq!(scroll_goal((5.0, 5.0), (1500.0, 1540.0), 0.0, 25.0), None);
+    }
 
     #[test]
     fn what_is_on_screen_is_never_crowded_out() {

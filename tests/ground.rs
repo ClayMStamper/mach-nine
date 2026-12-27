@@ -957,10 +957,8 @@ fn show(tools: &mut Tools) -> String {
 #[ignore = "drives the desktop"]
 fn what_is_shown_by_hand_is_written_down_by_name() {
     // At the pace of a person, who arrives at a button before pressing it.
-    // The tests run one at a time, and only this one's tools see the setting.
-    unsafe { std::env::set_var("MACH9_MOUSE_MS", "200") };
     let (_site, _browser, mut tools) = at("", true);
-    unsafe { std::env::remove_var("MACH9_MOUSE_MS") };
+    std::fs::write(tools.home.join("pace.now"), "50").unwrap();
     first_page(&mut tools);
     let shown = show(&mut tools);
     println!("{shown}");

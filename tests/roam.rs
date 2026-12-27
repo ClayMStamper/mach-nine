@@ -545,3 +545,89 @@ fn claude_gathers_what_is_scattered() {
     }
     assert_eq!(exact, runs, "every code has to end up in its place, once");
 }
+
+/// A real notification that stays, with the keyboard in it. Windows gives it that
+/// for Win+Shift+V, or when the window in front closes, and then no program gets
+/// the front by asking for it. It goes with its test.
+struct Notification(std::process::Child);
+
+impl Notification {
+    fn show() -> Self {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let script = r#"
+$null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+$null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime]
+$x = New-Object Windows.Data.Xml.Dom.XmlDocument
+$x.LoadXml('<toast scenario="reminder"><visual><binding template="ToastGeneric"><text>Mach Nine test</text><text>This goes away by itself.</text></binding></visual><actions><action content="OK" arguments="ok"/></actions><audio silent="true"/></toast>')
+$t = New-Object Windows.UI.Notifications.ToastNotification $x
+$n = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe')
+$n.Show($t)
+$null = [Console]::In.ReadLine()
+$n.Hide($t)
+Start-Sleep -Milliseconds 300"#;
+        let child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", script])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let it = Notification(child);
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(1000));
+            let keys = [VK_LWIN, VK_SHIFT, VK_V];
+            unsafe {
+                keys.iter()
+                    .for_each(|k| keybd_event(k.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0));
+                keys.iter()
+                    .rev()
+                    .for_each(|k| keybd_event(k.0 as u8, 0, KEYEVENTF_KEYUP, 0));
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            if it.has_the_front() {
+                break;
+            }
+        }
+        it
+    }
+
+    fn has_the_front(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let mut name = [0; 64];
+        let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut name) };
+        String::from_utf16_lossy(&name[..n as usize]) == "Windows.UI.Core.CoreWindow"
+    }
+}
+
+impl Drop for Notification {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+/// It once made every window out of reach for minutes. And a page that opened
+/// meanwhile, and so never had the keyboard, did not say what was in it.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_notification_that_keeps_the_keyboard_is_got_past() {
+    let site = Site::start();
+    for round in 0..3 {
+        let notification = Notification::show();
+        let _browser = Browser::open(&site.url("/odd?second"));
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(notification.has_the_front(), "nothing to get past");
+        let mut tools = Tools::start("");
+        let r = tools.act(json!([{"do": "focus", "text": "Odd fields"},
+            {"do": "fill", "fields": {"Notes": "read"}}]));
+        let story = tools.case.story();
+        let has = |what: &str| story.contains(what);
+        println!(
+            "round {round}: long way {}, clicked {}, woken {}; {:?} {}",
+            has("brought the long way"),
+            has("\"helped\":3"),
+            has("wake new window"),
+            r.took,
+            r.text.lines().next().unwrap()
+        );
+        assert!(!r.failed, "{}", r.text);
+    }
+}

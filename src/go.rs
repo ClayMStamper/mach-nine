@@ -149,6 +149,9 @@ fn to_tab(ui: &mut Ui, tab: &Tab) -> Result<(), String> {
             return Ok(());
         }
         if start.elapsed() >= Duration::from_millis(400 * asked) {
+            if asked == 0 {
+                crate::show::visit_open(&tab.control, "");
+            }
             asked += 1;
             ui.choose_tab(tab);
         }

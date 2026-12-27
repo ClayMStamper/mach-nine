@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-use crate::desktop;
 use crate::ui::{self, Control, Named, Ui, squash};
+use crate::{desktop, show};
 
 type Outcome = Result<(), String>;
 
@@ -87,6 +87,7 @@ fn press_answer(ui: &mut Ui, question: &str, answers: &[u32], wanted: &Value) ->
     let mut ids = answers.iter().copied();
     let id = ids.find(|id| ui.controls.get(id).is_some_and(|c| c.name == choice.name));
     let id = id.ok_or("the answer moved")?;
+    show::visit(ui, &choice, &choice.name);
     let (x, y) = ui.aim(id)?;
     desktop::move_to(x, y, Duration::ZERO);
     desktop::click(false, 1);
@@ -136,6 +137,7 @@ fn set(ui: &mut Ui, id: u32, wanted: &Value) -> Outcome {
             if !meant {
                 return Err(format!("{label}: press the other answer instead"));
             }
+            show::visit(ui, &control, &control.name);
             let (x, y) = ui.aim(id)?;
             desktop::move_to(x, y, Duration::ZERO);
             desktop::click(false, 1);
@@ -146,6 +148,7 @@ fn set(ui: &mut Ui, id: u32, wanted: &Value) -> Outcome {
 }
 
 fn write(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> Outcome {
+    show::visit(ui, control, text);
     let parts = ui.parts(control);
     if parts.iter().any(|p| p.name.starts_with("Year")) {
         return write_date(&parts, label, text);
@@ -243,6 +246,9 @@ fn type_over(ui: &mut Ui, id: u32, text: &str) -> Outcome {
         }
     }
     desktop::press("ctrl+a")?;
+    // If the window closes just now, this must not be followed into the next one
+    // by a key that would replace all that it has selected there.
+    sleep(Duration::from_millis(12));
     if text.is_empty() {
         desktop::press("delete")?;
     } else {
@@ -266,6 +272,7 @@ fn switch(ui: &mut Ui, id: u32, label: &str, text: &str) -> Outcome {
             "{label}: choose another option instead of turning this one off"
         ));
     }
+    show::visit(ui, &control, if want { "On" } else { "Off" });
     ui::switch(&control);
     if until(300, || ui::is_on(&control) == Some(want)) {
         return Ok(());
@@ -392,6 +399,7 @@ fn tick(ui: &mut Ui, group: &Control, label: &str, wanted: &[Value]) -> Outcome 
         if ui::is_on(choice) == Some(want) {
             continue;
         }
+        show::visit(ui, choice, &choice.name);
         ui::switch(choice);
         if !until(300, || ui::is_on(choice) == Some(want)) {
             let (x, y) = ui.aim_at(choice.clone(), None)?;
@@ -414,6 +422,7 @@ fn answer(ui: &mut Ui, group: &Control, label: &str, text: &str) -> Outcome {
             offered(&choices, text)
         ));
     };
+    show::visit(ui, &choice, &choice.name);
     if choice.on.is_some() {
         ui::switch(&choice);
         if until(300, || ui::is_on(&choice) == Some(true)) {
@@ -438,6 +447,7 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
     if ui.wears(control, text) {
         return Ok(());
     }
+    show::visit(ui, control, text);
     // One that searches needs real typing, then a choice from what it offers.
     if ui::value_now(control).is_some() {
         type_over(ui, id, text)?;
@@ -495,6 +505,9 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
             ));
         }
     }
+    if let Some(option) = pick(&seen, text) {
+        show::visit_open(option, "");
+    }
     // Lists refresh as they load, and a redrawn option is a different one.
     let mut last = String::new();
     for _ in 0..4 {
@@ -526,6 +539,7 @@ fn choose_listed(ui: &mut Ui, control: &Control, label: &str, text: &str) -> Out
     if shows(text) {
         return Ok(());
     }
+    show::visit(ui, control, text);
     if !control.visible {
         ui::scroll_to(control);
     }
@@ -544,6 +558,7 @@ fn choose_listed(ui: &mut Ui, control: &Control, label: &str, text: &str) -> Out
             offered(&options, text)
         ));
     };
+    show::visit_open(&option, "");
     // Selecting it through accessibility reports success and changes nothing;
     // the keyboard is what the page listens to.
     let place = options
@@ -583,6 +598,10 @@ fn attach(ui: &mut Ui, id: u32, label: &str, path: &str) -> Outcome {
         return Err(format!("{label}: there is no file {path:?}"));
     }
     let id = ui.button_behind(id).unwrap_or(id);
+    let short = file.file_name().unwrap_or_default().to_string_lossy();
+    if let Some(button) = ui.controls.get(&id) {
+        show::visit(ui, button, &short);
+    }
     let (x, y) = ui.aim(id)?;
     let page = unsafe { GetForegroundWindow() };
     desktop::move_to(x, y, Duration::ZERO);
@@ -600,6 +619,7 @@ fn attach(ui: &mut Ui, id: u32, label: &str, path: &str) -> Outcome {
         name.is_some()
     });
     let name = name.ok_or("the file dialog has no name box")?;
+    show::visit_open(&name, &short);
     ui::focus(&name);
     ui::set_value(&name, path);
     if !until(500, || ui::value_now(&name).as_deref() == Some(path)) {

@@ -28,7 +28,7 @@ pub fn run(options: &Options) -> i32 {
         }
         _ => wrong.push("the Claude CLI does not start: install it, or set MACH9_CLAUDE".into()),
     }
-    if !desktop::take_the_wheel() {
+    if !get_the_wheel() {
         wrong.push("another Mach Nine is open; only one can run at a time".into());
     }
 

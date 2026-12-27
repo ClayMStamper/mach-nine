@@ -177,7 +177,12 @@ impl Line {
                 Some(Event::Typed(words)) if ears::says_stop(&words) => {
                     return Ok(Prepared::Disturbed);
                 }
-                Some(Event::Typed(words)) => self.said.push_back(words),
+                Some(Event::Typed(words)) => {
+                    let words = heed_pace(&words);
+                    if !words.is_empty() {
+                        self.said.push_back(words.to_string());
+                    }
+                }
                 _ => {}
             }
         }
@@ -297,6 +302,7 @@ fn go_through(
         line.warm.push_back(first);
         session.clear_the_desk();
     }
+    let (all, mut count) = (items.len(), 0);
     let mut failures = 0;
     let mut left_open = 0;
     let mut first = true;
@@ -346,6 +352,8 @@ fn go_through(
             ledger
                 .write("started", &item, "")
                 .map_err(|e| format!("cannot write the ledger: {e}"))?;
+            count += 1;
+            session.label(count, all);
             // Only now may it touch anything.
             let _ = std::fs::remove_file(session.pilot.state.join("hold"));
         } else {
@@ -379,6 +387,8 @@ fn go_through(
             ledger
                 .write("started", &item, "")
                 .map_err(|e| format!("cannot write the ledger: {e}"))?;
+            count += 1;
+            session.label(count, all);
             let page = each.then(|| page_of(&item)).flatten();
             session.begin(&words, page);
         }
@@ -392,7 +402,10 @@ fn go_through(
             };
             let event = match event {
                 Event::Typed(words) if !ears::says_stop(&words) => {
-                    line.direct(session, words);
+                    let words = heed_pace(&words);
+                    if !words.is_empty() {
+                        line.direct(session, words.to_string());
+                    }
                     continue;
                 }
                 Event::Typed(_) => {

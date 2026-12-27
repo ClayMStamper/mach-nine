@@ -24,6 +24,8 @@ These hold even if you read no further:
 
 - The user can change their mind while it runs: pass it on with `mach9 say "..."` from a
   second shell (0.7.0 or later). Do not stop the run for it.
+- If they want to watch more closely, or say it is too fast or too slow: `mach9 pace 4`
+  (Mach 1 to 9), `slower` or `full`, at any moment (1.0 or later). No restart is needed.
 - Ask the user before the first run. They must keep off the mouse and stay near the PC.
 - Only the user answers its approval dialogs. Never write to `~/.mach9/allowed.txt`.
 - Never make up or work out an answer for an application, least of all about work

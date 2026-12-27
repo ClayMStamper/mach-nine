@@ -306,7 +306,8 @@ fn a_window_that_closes_under_a_plan_ends_the_plan() {
 }
 
 /// The window behind has a field of the same name. Once the one in front closes,
-/// not one letter of what was meant for it may arrive there.
+/// nothing that was meant for it may arrive there. A single key can have been on
+/// its way already, which nobody can call back; then the model is told.
 #[test]
 #[ignore = "drives the desktop"]
 fn what_was_meant_for_a_closed_window_never_lands_in_the_next_one() {
@@ -322,8 +323,12 @@ fn what_was_meant_for_a_closed_window_never_lands_in_the_next_one() {
     let front = Browser::open(&site.url("/odd?front"));
     std::thread::sleep(Duration::from_millis(1500));
     tools.see();
+    // At another moment every time: between two keys is the worst one.
+    let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    let after = Duration::from_micros(400_000 + now.subsec_micros() as u64 % 200_000);
+    println!("closing after {after:?}");
     let closing = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(after);
         drop(front);
     });
     let steps: Vec<Value> = (0..200)
@@ -334,10 +339,13 @@ fn what_was_meant_for_a_closed_window_never_lands_in_the_next_one() {
     assert!(r.failed, "{}", crate_clip(&r.text));
     std::thread::sleep(Duration::from_millis(300));
     tools.go_to("Odd fields");
-    assert_eq!(
-        report(&site, &mut tools)["notes"],
-        "mine",
-        "{}",
+    let notes = report(&site, &mut tools)["notes"].clone();
+    let notes = notes.as_str().unwrap();
+    println!("the one behind has {notes:?}");
+    let stray = notes.strip_prefix("mine").map(|s| s.chars().count());
+    assert!(
+        stray == Some(0) || stray == Some(1) && r.text.contains("may have landed there"),
+        "{notes:?}: {}",
         crate_clip(&r.text)
     );
 }

@@ -17,18 +17,22 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ears::{self, Heard};
 use crate::home;
-use crate::{desktop, overlay};
+use crate::{desktop, overlay, pace};
 
 mod dry;
 mod rounds;
 
 const HELP: &str = "\
+mach9 install                 put the app into the Start menu: one box to type into, no
+                              terminal. `mach9 uninstall` takes it out again
 mach9 guide                   how to drive it from another program or model. Read it first
 
 mach9 [options] [task]        run a task, or open a prompt
 mach9 remember <preference>   keep a preference for every later run
 mach9 watch <name>            show it something: do it once by hand, by that name
 mach9 trace                   what the latest run did, step by step, and how long it took
+mach9 pace <speed>            how fast to go from now on, also in the middle of a run:
+                              1 to 9, half, full, 30%, slower, faster
 mach9 say <words>             tell the one that is running something, from anywhere: a
                               change, an addition, or stop. In a list it holds for the
                               item under way and all that follow
@@ -41,13 +45,17 @@ mach9 say <words>             tell the one that is running something, from anywh
   --model <id>          any model the Claude CLI accepts (default claude-sonnet-5-6)
   --dry-run             check the list, your details and the files they name, and stop
   --one-by-one          in a list, do not open and plan the next page early
-  --mouse-ms <n>        make the cursor glide so you can follow it (default 0)
+  --pace <speed>        how fast to go, so you can follow: 1 to 9 for Mach 1 to Mach 9,
+                        which is full speed, or half, or 30%
+  --no-show             leave out the pointer, frame and list that show what it does
   --listen              talk to it: Ctrl+Alt+9, then speak. It starts at your first
                         pause, takes what you add, and stops at 'stop'
   --voice               start Windows voice typing when you press the hotkey
   --stay                do not minimize this terminal while working
 
 While it works: type or say more to add to the task, or 'stop' to stop it.
+While it works: say or type 'Mach 4', 'half speed' or 'slower', or press
+                Ctrl+Alt+Minus and Ctrl+Alt+Plus.
 While it works: move the mouse, press Esc twice, or press Ctrl+Alt+9 to stop.
 While it waits: press Ctrl+Alt+9 to bring it back from anywhere.
 
@@ -85,7 +93,8 @@ You may be given the path that worked on this site last time: the names of its f
 
 struct Options {
     model: String,
-    mouse_ms: u64,
+    pace: Option<u32>,
+    show: bool,
     voice: bool,
     listen: bool,
     stay: bool,
@@ -101,7 +110,8 @@ struct Options {
 fn parse(args: Vec<String>) -> Result<Options, String> {
     let mut options = Options {
         model: "claude-sonnet-5-6".into(),
-        mouse_ms: 0,
+        pace: None,
+        show: true,
         voice: false,
         listen: false,
         stay: false,
@@ -122,7 +132,13 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         };
         match arg.as_str() {
             "--fast" => options.model = "claude-haiku-5-5".into(),
-            "--mouse-ms" => options.mouse_ms = number("--mouse-ms")?.into(),
+            "--pace" => {
+                let words = args.next().ok_or("--pace needs a speed, such as half")?;
+                let pace = crate::pace::named(&words);
+                options.pace =
+                    Some(pace.ok_or("--pace takes 1 to 9, half, full or a percentage from 11%")?);
+            }
+            "--no-show" => options.show = false,
             "--repeat" => options.repeat = Some(number("--repeat")?),
             "--model" => options.model = args.next().ok_or("--model needs a value")?,
             "--each" => options.each = Some(args.next().ok_or("--each needs a file")?.into()),
@@ -267,9 +283,16 @@ fn watch_input() {
         if keys.is_err() || mouse.is_err() {
             eprintln!("Could not watch for Esc or the mouse; use Ctrl+C to stop.");
         }
+        // These are a comfort. Without them there are still the words.
+        let _ = RegisterHotKey(None, 2, MOD_CONTROL | MOD_ALT, VK_OEM_MINUS.0 as u32);
+        let _ = RegisterHotKey(None, 3, MOD_CONTROL | MOD_ALT, VK_OEM_PLUS.0 as u32);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-            if message.message == WM_HOTKEY
+            if message.message == WM_HOTKEY && message.wParam.0 == 2 {
+                pace::change(pace::Change::Slower);
+            } else if message.message == WM_HOTKEY && message.wParam.0 == 3 {
+                pace::change(pace::Change::Faster);
+            } else if message.message == WM_HOTKEY
                 && let Some(events) = EVENTS.get()
             {
                 let _ = events.send(Event::Hotkey);
@@ -301,10 +324,18 @@ impl Pilot {
         let ask =
             std::env::var("MACH9_ASK_SECONDS").unwrap_or(if looping { "120" } else { "0" }.into());
         let mut env = json!({"MACH9_DIR": state, "MACH9_HOME": home::dir(),
-            "MACH9_MOUSE_MS": options.mouse_ms.to_string(), "MACH9_ASK_SECONDS": ask,
+            "MACH9_ASK_SECONDS": ask,
             "MACH9_PARENT": std::process::id().to_string()});
         if let Ok(trace) = std::env::var("MACH9_TRACE") {
             env["MACH9_TRACE"] = trace.into();
+        }
+        if !options.show {
+            env["MACH9_SHOW"] = "0".into();
+        }
+        for name in ["MACH9_SHOW", "MACH9_SHOW_IN_PICTURES"] {
+            if let Ok(value) = std::env::var(name) {
+                env[name] = value.into();
+            }
         }
         let mut system = SYSTEM.to_string();
         system += if looping { ROUND } else { SINGLE };
@@ -473,6 +504,21 @@ fn describe(input: &Value) -> String {
         .join(" · ")
 }
 
+/// The same for the app, as a person would put it.
+fn in_words(input: &Value) -> String {
+    let steps = input["steps"].as_array().map_or(&[][..], Vec::as_slice);
+    let words = steps.iter().map(|step| match step["fields"].as_object() {
+        Some(fields) if fields.len() == 1 => "Fill in a field".to_string(),
+        Some(fields) => format!("Fill in {} fields", fields.len()),
+        None => crate::show::label_of(step, |_| None),
+    });
+    let words: Vec<String> = words.collect();
+    if words.is_empty() {
+        return "Look at the screen".into();
+    }
+    words.join(" · ")
+}
+
 // ---------------------------------------------------------------- session
 
 struct Session {
@@ -508,6 +554,8 @@ struct Session {
     answer: String,
     /// The task, held back until its page is open.
     held: Option<String>,
+    /// The user has the word, and all else waits for them.
+    paused: bool,
     /// The last task ended before Claude had its closing word, which is still
     /// to come and means nothing.
     unwinding: bool,
@@ -561,7 +609,7 @@ impl Session {
 
     /// Out of the way of whatever is about to be worked on.
     fn clear_the_desk(&mut self) {
-        if !self.minimized {
+        if !self.minimized && bar().is_none() {
             if self.terminal.is_some() {
                 // Whatever is in front when Enter is pressed is our terminal.
                 self.terminal = Some(unsafe { GetForegroundWindow() });
@@ -586,6 +634,7 @@ impl Session {
 
     /// Hands on: from here the clock runs and the user's own input means stop.
     fn set_off(&mut self) {
+        let _ = std::fs::remove_file(self.pilot.state.join("rest"));
         self.clear_the_desk();
         self.restore_after = true;
         self.busy = Some(Instant::now());
@@ -600,8 +649,78 @@ impl Session {
             "Mach Nine is driving · move the mouse or press Esc twice to stop",
             None,
         ));
+        tell_bar(&json!({"now": "working"}));
         TRAVEL.store(0, SeqCst);
         DRIVING.store(true, SeqCst);
+    }
+
+    /// Holds everything where it is and gives the user the box to type into.
+    fn pause(&mut self, to_the_front: bool) {
+        if self.paused {
+            return;
+        }
+        self.paused = true;
+        DRIVING.store(false, SeqCst);
+        let state = &self.pilot.state;
+        let _ = std::fs::write(state.join("pause"), "");
+        // The step under way has to be over before anything else takes the front.
+        let start = Instant::now();
+        while state.join("working").exists()
+            && !state.join("paused").exists()
+            && start.elapsed() < Duration::from_secs(3)
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        crate::trace::event("paused", json!({"ms": start.elapsed().as_millis() as u64}));
+        tell_bar(&json!({"now": "paused"}));
+        if to_the_front {
+            self.restore();
+        }
+    }
+
+    /// Goes on, with what the user said meanwhile, if anything.
+    fn resume(&mut self, words: &str) {
+        if !std::mem::take(&mut self.paused) {
+            if !words.is_empty() {
+                self.take_in(words, false);
+            }
+            return;
+        }
+        // Time to let go of the mouse before moving it counts again.
+        thread::sleep(Duration::from_millis(600));
+        TRAVEL.store(0, SeqCst);
+        DRIVING.store(true, SeqCst);
+        if ears::says_stop(words) {
+            self.stop(Takeover::Told);
+        } else {
+            tell_bar(&json!({"now": "working"}));
+            let words = heed_pace(words);
+            if !words.is_empty() {
+                self.add(words);
+            }
+        }
+        let _ = std::fs::remove_file(self.pilot.state.join("pause"));
+    }
+
+    /// Orders of the app, which are not words of the user.
+    fn obey(&mut self, order: &str) {
+        let (order, words) = order.split_once(' ').unwrap_or((order, ""));
+        match order {
+            "pause" if self.busy.is_some() => self.pause(true),
+            "resume" => self.resume(words),
+            "stop" => {
+                // It may be paused, and then nothing seems to be going on.
+                DRIVING.store(self.busy.is_some(), SeqCst);
+                self.stop(Takeover::Told);
+            }
+            _ => {}
+        }
+    }
+
+    /// Which item of a list this is, for the user to see.
+    fn label(&self, count: usize, all: usize) {
+        let label = format!("{} of {all}", count.min(all));
+        let _ = std::fs::write(self.pilot.state.join("label"), label);
     }
 
     /// Starts on a task. With an address, its page is opened first and the task
@@ -656,9 +775,19 @@ impl Session {
     /// The user's words, spoken or typed: an order to stop, more about the task
     /// under way, or a new task.
     fn take_in(&mut self, words: &str, spoken: bool) {
+        let words = heed_pace(words);
+        if words.is_empty() {
+            if self.busy.is_none() && !spoken {
+                prompt();
+            }
+            return;
+        }
         if self.busy.is_some() && ears::says_stop(words) {
             self.stop(Takeover::Told);
-        } else if self.busy.is_some() && DRIVING.load(SeqCst) && self.held.is_none() {
+        } else if self.busy.is_some()
+            && (self.paused || DRIVING.load(SeqCst))
+            && self.held.is_none()
+        {
             self.add(words);
         } else if spoken {
             println!("\n▸ {words}");
@@ -771,6 +900,9 @@ impl Session {
         }
         // Someone using the mouse is busy elsewhere: do not pop up over them.
         self.restore_after = how != Takeover::Mouse;
+        self.paused = false;
+        let _ = std::fs::remove_file(self.pilot.state.join("pause"));
+        tell_bar(&json!({"now": "stopping", "why": how.why()}));
         self.banner = Some(overlay::banner(
             "Stopped · Ctrl+Alt+9 to continue",
             Some(Duration::from_secs(3)),
@@ -791,7 +923,11 @@ impl Session {
         let Some(started) = self.busy.take() else {
             return true;
         };
-        let undisturbed = DRIVING.swap(false, SeqCst);
+        // The tool server clears its stage.
+        let _ = std::fs::write(self.pilot.state.join("rest"), "");
+        let paused = std::mem::take(&mut self.paused);
+        let _ = std::fs::remove_file(self.pilot.state.join("pause"));
+        let undisturbed = DRIVING.swap(false, SeqCst) || paused;
         self.finished += u32::from(result.is_none_or(|r| r["is_error"] != true));
         if undisturbed {
             self.banner = None;
@@ -810,6 +946,11 @@ impl Session {
         line += &format!(" · {turns} turns · {:.1}k tokens", tokens as f32 / 1000.0);
         line += &format!(" · {:.1}s acting", acting / 1000.0);
         println!("  {line}");
+        let failed = result.is_some_and(|r| r["is_error"] == true);
+        tell_bar(
+            &json!({"now": "over", "stopped": !undisturbed, "failed": failed,
+            "answer": self.answer, "line": line}),
+        );
         crate::trace::event(
             "round over",
             json!({"undisturbed": undisturbed, "turns": turns,
@@ -860,11 +1001,22 @@ impl Session {
         match event {
             // While the question dialog is up, using the mouse is expected.
             Event::TakeOver(how) => {
-                if !self.pilot.state.join("confirm").exists() {
+                if self.pilot.state.join("confirm").exists() {
+                    // They are answering it.
+                } else if how == Takeover::Mouse && bar().is_some() && self.busy.is_some() {
+                    // Perhaps on the way to the slider. Nothing is lost by it.
+                    self.pause(false);
+                } else {
                     self.stop(how);
                     if self.held.take().is_some() {
                         return Ok(Some(json!({"is_error": true})));
                     }
+                }
+            }
+            Event::Hotkey if self.busy.is_some() && bar().is_some() => {
+                // Not in the middle of a question, which waits for them already.
+                if !self.pilot.state.join("confirm").exists() {
+                    self.pause(true);
                 }
             }
             Event::Hotkey if self.busy.is_some() => {
@@ -964,7 +1116,11 @@ impl Session {
                                     self.answer = block["text"].as_str().unwrap_or("").to_string();
                                     println!("  {}", self.answer);
                                 }
-                                Some("tool_use") => println!("  › {}", describe(&block["input"])),
+                                Some("tool_use") => {
+                                    let step = describe(&block["input"]);
+                                    tell_bar(&json!({"step": in_words(&block["input"])}));
+                                    println!("  › {step}");
+                                }
                                 _ => {}
                             }
                         }
@@ -1031,6 +1187,35 @@ impl Session {
     }
 }
 
+/// Marks what the app and this program tell each other, on the same lines as
+/// everything else. Nobody types it.
+pub const ORDER: char = '\u{1e}';
+const YIELD: &str = "\u{1e}yield";
+/// A line break inside one line.
+pub const BREAK: char = '\u{2028}';
+
+/// The window of the app, if it is what started us.
+pub fn bar() -> Option<HWND> {
+    static BAR: OnceLock<Option<isize>> = OnceLock::new();
+    let given = || std::env::var("MACH9_BAR").ok()?.parse().ok();
+    BAR.get_or_init(given).map(|window| HWND(window as *mut _))
+}
+
+fn tell_bar(what: &Value) {
+    if bar().is_some() {
+        println!("{ORDER}{what}");
+    }
+}
+
+/// An order about speed holds at once and is not for Claude. Gives back the rest.
+fn heed_pace(words: &str) -> &str {
+    let (change, rest) = pace::apart(words);
+    if let Some(change) = change {
+        println!("  » {}", pace::tell(pace::change(change)));
+    }
+    rest
+}
+
 /// Where `mach9 say` leaves its words. Taking them away is the receipt.
 fn letterbox() -> PathBuf {
     home::dir().join("say")
@@ -1092,6 +1277,13 @@ pub fn say(words: &str) -> bool {
     std::fs::remove_file(&file).is_err()
 }
 
+/// Whether the mouse is ours. The app may be open with nothing to do; then it
+/// lets go when asked.
+fn get_the_wheel() -> bool {
+    desktop::take_the_wheel(Duration::ZERO)
+        || say(YIELD) && desktop::take_the_wheel(Duration::from_secs(4))
+}
+
 fn prompt() {
     print!("\n› ");
     let _ = std::io::stdout().flush();
@@ -1118,8 +1310,11 @@ fn converse(session: &mut Session, events: &Receiver<Event>) -> Result<i32, Stri
     }
     while let Ok(event) = events.recv() {
         match event {
-            Event::Typed(line) => match line.trim() {
+            Event::Typed(line) => match line.trim_matches([' ', '\t', '\r', '\n']) {
                 "exit" | "quit" => break,
+                // Another one wants the wheel, and there is nothing to keep it for.
+                YIELD if session.busy.is_none() && bar().is_some() => break,
+                order if order.starts_with(ORDER) => session.obey(&order[ORDER.len_utf8()..]),
                 "" => prompt(),
                 line if line.to_lowercase().starts_with("remember:") => {
                     session.remember(line["remember:".len()..].trim());
@@ -1228,11 +1423,12 @@ pub fn run(args: Vec<String>) {
             "This terminal runs as administrator, so Claude would too. A normal one is safer."
         );
     }
-    if !desktop::take_the_wheel() {
+    if !get_the_wheel() {
         eprintln!("Another Mach Nine is open, and there is only one mouse. Close it first.");
         std::process::exit(1);
     }
     home::sweep(&std::env::temp_dir());
+    pace::begin(options.pace);
     let (sender, events) = channel();
     let _ = EVENTS.set(sender.clone());
     let pilot = match Pilot::start(&options, 0, sender.clone()) {
@@ -1251,7 +1447,7 @@ pub fn run(args: Vec<String>) {
         pilot,
         spare: None,
         started: 0,
-        terminal: interactive.then(|| unsafe { GetForegroundWindow() }),
+        terminal: bar().or(interactive.then(|| unsafe { GetForegroundWindow() })),
         minimized: false,
         restore_after: false,
         busy: None,
@@ -1268,6 +1464,7 @@ pub fn run(args: Vec<String>) {
         fresh_rules: Vec::new(),
         answer: String::new(),
         held: None,
+        paused: false,
         unwinding: false,
         spent: Default::default(),
         heard_from: Instant::now(),
@@ -1285,11 +1482,13 @@ pub fn run(args: Vec<String>) {
     if listen {
         thread::spawn(move || {
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                let line = line.replace(BREAK, "\n");
                 let _ = sender.send(Event::Typed(line));
             }
             let _ = sender.send(Event::NoMoreInput);
         });
     }
+    tell_bar(&json!({"now": "ready"}));
     let code = if looping {
         rounds::run(&mut session, &events)
     } else {
@@ -1324,7 +1523,10 @@ mod tests {
             "--like",
             "--like no-such-thing go",
             "--nonsense go",
-            "--mouse-ms fast go",
+            "--pace banana go",
+            "--pace 3000 go",
+            "--pace 0 go",
+            "--pace",
             "--listen go",
             "--each {}",
         ] {
@@ -1344,6 +1546,8 @@ mod tests {
             page_of(r"https://a.test/jobs/1 | resume: D:\my files\a.pdf"),
             Some("https://a.test/jobs/1")
         );
+        assert!(args("--pace half --no-show go").is_ok_and(|o| o.pace == Some(50) && !o.show));
+        assert!(args("go").is_ok_and(|o| o.pace.is_none() && o.show));
         assert!(args("--fast --repeat 5 next job").is_ok_and(|o| o.repeat == Some(5)));
     }
 }

@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use crate::desktop::TAKEN_OVER;
 use crate::overlay::{self, Answer};
 use crate::ui::{Control, Named, Ui, clip, squash};
-use crate::{busy, desktop, form, go, home, trace};
+use crate::{busy, desktop, form, go, home, show, trace};
 
 /// Words on a button that make pressing it hard to take back.
 const RISKY: &[&str] = &[
@@ -137,7 +137,8 @@ struct Server {
     state: Option<PathBuf>,
     /// The turn the current batch of steps belongs to.
     turn: Option<String>,
-    glide: Duration,
+    /// Which step of the call is under way.
+    number: usize,
     ask_seconds: u32,
     ring: Option<overlay::Overlay>,
     /// The window opened for this round, which is all it may put input into.
@@ -441,6 +442,7 @@ impl Server {
             return Ok(());
         }
         self.note("confirm", "");
+        show::ask();
         let window = unsafe { GetForegroundWindow() };
         let answer = overlay::ask(
             &format!("Allow Claude to {}?", asked.what),
@@ -511,6 +513,26 @@ impl Server {
             return Err("held back: the user has added something since you planned this. Read it, and do this only if it still holds".into());
         }
         Ok(())
+    }
+
+    /// While the user is telling us something, their box is in front and not the
+    /// window that is being worked in. So nothing is done, nor looked at.
+    fn wait_while_paused(&self) {
+        let Some(dir) = &self.state else {
+            return;
+        };
+        let pause = dir.join("pause");
+        if !pause.exists() {
+            return;
+        }
+        show::note("Paused: you have the word");
+        self.note("paused", "");
+        trace::time("paused", || {
+            while pause.exists() && !self.stopped() {
+                sleep(ms(25));
+            }
+        });
+        let _ = std::fs::remove_file(dir.join("paused"));
     }
 
     /// Nothing is sent with a hole in it.
@@ -609,6 +631,14 @@ impl Server {
                 _ => None,
             },
         };
+        let points = matches!(
+            action,
+            "click" | "double_click" | "right_click" | "drag" | "type" | "scroll"
+        );
+        if let Some(control) = control.as_ref().filter(|_| points) {
+            let what = if action == "type" { text } else { "" };
+            show::visit(&self.ui, control, what);
+        }
         if let Some(asked) = self.threshold(action, step, control.as_ref()) {
             if matches!(action, "click" | "key") {
                 self.complete()?;
@@ -638,7 +668,8 @@ impl Server {
         match action {
             "click" | "double_click" | "right_click" => {
                 let (x, y) = self.target(step)?;
-                desktop::move_to(x, y, self.glide);
+                desktop::move_to(x, y, Duration::ZERO);
+                show::arrive();
                 if self.stopped() {
                     return Err(TAKEN_OVER.into());
                 }
@@ -655,7 +686,7 @@ impl Server {
                     return Err("drag needs `to_x` and `to_y`".into());
                 };
                 let from = self.target(step)?;
-                desktop::drag(from, self.to_screen(x, y)?, self.glide);
+                desktop::drag(from, self.to_screen(x, y)?, Duration::ZERO);
             }
             "scroll" => {
                 let m = self.monitor;
@@ -665,7 +696,7 @@ impl Server {
                 } else {
                     middle
                 };
-                desktop::move_to(x, y, self.glide);
+                desktop::move_to(x, y, Duration::ZERO);
                 desktop::scroll(whole(&step["amount"]).unwrap_or(-5).clamp(-100, 100) as i32);
             }
             "fill" => return self.fill(step),
@@ -694,7 +725,13 @@ impl Server {
                 }
                 desktop::open(text)?;
             }
-            "focus" => go::to(&mut self.ui, text)?,
+            "focus" => {
+                go::to(&mut self.ui, text)?;
+                let front = self.ui.window();
+                if desktop::is_browser(front) {
+                    self.see_it_alive(front, ms(400), ms(2500));
+                }
+            }
             "read" => {
                 self.ui.ready(ms(4000), || !self.stopped());
                 // A page in a tab that was asleep takes a moment to draw.
@@ -733,6 +770,7 @@ impl Server {
                     return Ok(());
                 }
                 self.note("confirm", "");
+                show::ask();
                 let answer =
                     overlay::ask("Remember this from now on?", text, None, self.ask_seconds);
                 if let Some(dir) = &self.state {
@@ -818,14 +856,17 @@ impl Server {
             fields.iter().partition(|(key, _)| number(key).is_some());
         numbered.sort_by_key(|(key, _)| number(key));
         for (key, value) in numbered {
+            self.wait_while_paused();
             if self.stopped() {
                 return Err(TAKEN_OVER.into());
             }
             let id = number(key).unwrap_or(0);
             let name = self.ui.lasting_name(id);
+            show::start(&format!("{}/{key}", self.number), key);
             let result = trace::time(&format!("fill [{id}]"), || {
                 form::fill(&mut self.ui, id, value)
             });
+            show::end(result.is_ok());
             match (result, name) {
                 (Err(error), _) => wrong.push(error),
                 (Ok(()), Some(name)) => self.went(Went::Fill(name)),
@@ -836,6 +877,7 @@ impl Server {
         // for an answer to bring them up, but not for long.
         let mut since = Instant::now();
         while !named.is_empty() {
+            self.wait_while_paused();
             if self.stopped() {
                 return Err(TAKEN_OVER.into());
             }
@@ -853,16 +895,21 @@ impl Server {
                     continue;
                 }
                 for (key, value) in named.drain(..) {
-                    if let Err(error) = form::fill_named(&mut self.ui, key, value) {
+                    show::start(&format!("{}/{key}", self.number), key);
+                    let result = form::fill_named(&mut self.ui, key, value);
+                    show::end(matches!(result, Ok(Ok(()))));
+                    if let Err(error) = result {
                         wrong.push(error);
                     }
                 }
                 break;
             }
             let (key, value) = named.remove(top);
+            show::start(&format!("{}/{key}", self.number), key);
             let result = trace::time(&format!("fill {key:?}"), || {
                 form::fill_named(&mut self.ui, key, value)
             });
+            show::end(matches!(result, Ok(Ok(()))));
             match result {
                 Ok(Ok(())) => self.went(Went::Fill(key.clone())),
                 Ok(Err(error)) | Err(error) => wrong.push(error),
@@ -883,7 +930,8 @@ impl Server {
     fn type_text(&mut self, step: &Value, text: &str) -> Result<(), String> {
         if !step["el"].is_null() || !step["x"].is_null() {
             let (x, y) = self.target(step)?;
-            desktop::move_to(x, y, self.glide);
+            desktop::move_to(x, y, Duration::ZERO);
+            show::arrive();
             desktop::click(false, 1);
             sleep(ms(30));
         }
@@ -964,6 +1012,7 @@ impl Server {
         let mut away: Option<Instant> = None;
         let mut woken = false;
         while start.elapsed() < most {
+            self.wait_while_paused();
             if self.stopped() {
                 return Err(TAKEN_OVER.into());
             }
@@ -1035,15 +1084,15 @@ impl Server {
     /// Keeps the front until a new window has begun to say what is in it. One
     /// that is covered before that may never do so, and now and then one draws
     /// nothing at all until it has lost the front and got it back.
-    fn see_it_alive(&mut self, window: HWND) {
+    fn see_it_alive(&mut self, window: HWND, patience: Duration, most: Duration) {
         let start = Instant::now();
         let mut woken = 0;
-        while start.elapsed() < ms(5000) && !self.stopped() {
+        while start.elapsed() < most && !self.stopped() {
             self.ui.refresh();
             if self.ui.address.contains("://") {
                 return;
             }
-            if start.elapsed() > ms(1500 * (woken + 1)) {
+            if start.elapsed() > patience * (woken + 1) {
                 woken += 1;
                 desktop::bring(window);
                 trace::time("wake new window", overlay::wake);
@@ -1089,11 +1138,15 @@ impl Server {
                 window.map(|window| {
                     self.mine = Some(window);
                     self.ui.eyes = Some(window);
-                    trace::time("alive", || self.see_it_alive(window));
+                    trace::time("alive", || self.see_it_alive(window, ms(1500), ms(5000)));
                     self.note("placed", &(window.0 as isize).to_string());
                 })
             }
-            None => desktop::open(&address),
+            None => {
+                let host = crate::ui::host(&address).unwrap_or_default();
+                show::note(&format!("Opening {host}…"));
+                desktop::open(&address)
+            }
         };
         let text = match opened {
             Ok(()) => {
@@ -1132,6 +1185,7 @@ impl Server {
         };
         let steps = &steps;
         self.reads.clear();
+        self.wait_while_paused();
         if let Err(error) = self.take_the_wheel() {
             return (vec![json!({"type": "text", "text": error})], true);
         }
@@ -1154,7 +1208,18 @@ impl Server {
             expected = self.faced;
         }
         desktop::input_was_refused();
+        let named = |key: &str| {
+            let id = key.trim_matches(['[', ']']).parse::<u32>().ok()?;
+            let name = &self.ui.controls.get(&id)?.name;
+            (!name.is_empty()).then(|| name.clone())
+        };
+        let label = self.state.as_ref().map(|dir| dir.join("label"));
+        let label = label.and_then(|file| std::fs::read_to_string(file).ok());
+        let place = label.map_or(String::new(), |l| format!("{l} · ")) + &self.ui.place();
+        show::plan(place, show::steps_of(steps, named));
         for (number, step) in steps.iter().enumerate() {
+            self.number = number;
+            self.wait_while_paused();
             let action = step["do"].as_str().unwrap_or("?");
             let front = unsafe { GetForegroundWindow() };
             let moving = matches!(
@@ -1184,10 +1249,17 @@ impl Server {
                 ))
             } else {
                 let span = trace::begin(&format!("step {action}"), json!({"number": number + 1}));
-                self.ui.meant = (!moving).then(|| (expected, there.clone()));
+                desktop::meant_for((!moving).then(|| (expected, there.clone())));
+                let own = action != "fill";
+                if own {
+                    show::start(&number.to_string(), action);
+                }
                 let result = self.step(step);
+                if own {
+                    show::end(result.is_ok());
+                }
                 let lost = self.ui.lost();
-                self.ui.meant = None;
+                desktop::meant_for(None);
                 let result = match result {
                     // Nothing was found because the window is gone, which is
                     // what the model has to know.
@@ -1234,6 +1306,9 @@ impl Server {
             }
             done += 1;
         }
+        show::finish_beat();
+        self.wait_while_paused();
+        show::note("Looking at what changed…");
         let mut summary = format!("did {done}/{} steps", steps.len());
         if let Some(failure) = &failure {
             summary += &format!("; step {} failed: {failure}", done + 1);
@@ -1255,6 +1330,7 @@ impl Server {
             }
             content.extend(self.look(arguments["image"].as_bool().unwrap_or(false), false, None));
         }
+        show::note("Claude is thinking…");
         (content, failure.is_some())
     }
 }
@@ -1457,7 +1533,7 @@ pub fn serve() {
         monitor: desktop::monitor(),
         state: std::env::var_os("MACH9_DIR").map(PathBuf::from),
         turn: None,
-        glide: ms(setting("MACH9_MOUSE_MS", 0)),
+        number: 0,
         ask_seconds: setting("MACH9_ASK_SECONDS", 0) as u32,
         ring: None,
         mine: None,
@@ -1474,6 +1550,7 @@ pub fn serve() {
         guided: Vec::new(),
         before_press: None,
     };
+    show::open(server.state.clone());
     let mut out = std::io::stdout().lock();
     let (sender, lines) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1523,6 +1600,7 @@ pub fn serve() {
                 let span = trace::begin(&format!("call {name}"), trace::bare(arguments));
                 let work = AssertUnwindSafe(|| match params["name"].as_str() {
                     Some("see") => {
+                        server.wait_while_paused();
                         let image = arguments["image"].as_bool().unwrap_or(false);
                         if image {
                             let _ = server.take_the_wheel();

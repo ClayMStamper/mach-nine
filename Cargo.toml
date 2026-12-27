@@ -1,10 +1,19 @@
 [package]
 name = "mach9"
-version = "0.7.0"
+version = "1.0.0"
 edition = "2024"
 description = "Fast desktop control for Claude, on top of the Claude CLI"
 repository = "https://github.com/ClayMStamper/mach-nine"
 license = "MIT"
+default-run = "mach9"
+
+[[bin]]
+name = "mach9"
+path = "src/main.rs"
+
+[[bin]]
+name = "mach9-app"
+path = "src/app.rs"
 
 [dependencies]
 base64 = "0.23.1"
@@ -20,12 +29,14 @@ features = [
     "Win32_Media_Audio",
     "Win32_Media_Speech",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_JobObjects",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",
@@ -35,6 +46,9 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 [profile.release]
 lto = true

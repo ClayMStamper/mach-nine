@@ -17,6 +17,31 @@ and the Claude CLI installed natively (`claude.exe`) and signed in.
 cargo install --git https://github.com/ClayMStamper/mach-nine
 ```
 
+To have it as an app, without a terminal, put it into the Start menu once:
+
+```powershell
+mach9 install
+```
+
+## The app
+
+One box at the top of the screen, and a slider for the speed. Type what you want and press
+Enter. The box makes itself small while it works, says what it is doing, and comes back with
+the answer.
+
+| | |
+| --- | --- |
+| **Ctrl+Alt+9** | Brings the box up. While it works, pauses it first |
+| Move the mouse while it works | Pauses it, so you can reach the slider or the box |
+| Enter in a paused box | Goes on, with what you typed as a change to the task |
+| Esc in a paused box, or Esc twice while it works | Stops it |
+| Shift+Enter | A new line |
+| Alt+Left, Alt+Right | Moves the slider without leaving the box |
+
+It is a face for the same program: preferences, permissions and history are shared. When it
+has nothing to do it makes way for a `mach9` started elsewhere. `mach9 uninstall` takes it
+out of the Start menu again.
+
 ## Use
 
 ```powershell
@@ -27,6 +52,7 @@ mach9 --repeat 20 "Do the next job in the list"
 mach9 --listen                          # press Ctrl+Alt+9 and talk
 mach9 watch "weekly report"             # show it something, once, by hand
 mach9 --like "weekly report" "for March, 1240 units"
+mach9 --pace 4 "Fill in the form in the open tab"
 mach9 remember "My resume is D:\me\resume.pdf"
 ```
 
@@ -40,7 +66,8 @@ mach9 remember "My resume is D:\me\resume.pdf"
 | `--repeat <n>` | Do the task again and again, until nothing is left or `n` times |
 | `--fast` | Claude Haiku 5.5 instead of Claude Sonnet 5.6. Quicker turns, but it needs more of them: slower on forms |
 | `--model <id>` | Any model the CLI accepts |
-| `--mouse-ms <n>` | Cursor glide time. `500` is easy to follow. Default 0, which jumps |
+| `--pace <speed>` | How fast to go: `1` to `9` for Mach 1 to Mach 9, which is full speed; or `half`, or `30%` |
+| `--no-show` | Leave out the pointer, the frame and the list that show what it does |
 | `--voice` | The hotkey also starts Windows voice typing (Win+H) |
 | `--stay` | Do not minimize the terminal while working |
 
@@ -64,6 +91,29 @@ Copy-Item -Recurse -Force skills\mach-nine "$HOME\.claude\skills\"
 Then, in a new session **in the Code tab** of the Claude app, or in `claude` in a terminal:
 "Use Mach Nine to apply to these jobs". An ordinary chat or a Cowork session cannot start
 it: their commands do not run on your PC.
+
+## Watch it work
+
+A pointer goes from field to field and takes you along: the field at hand has a frame,
+with what is being put into it, and open menus are gone through in front of you. A panel in
+the corner lists what has been done, what is being done and what comes next.
+
+At full speed, Mach 9, this costs nothing: the show runs beside the work and never holds it
+up. To follow every step, slow it down, before a run or in the middle of one:
+
+```powershell
+mach9 --pace 4 "..."        # this run, at Mach 4
+mach9 pace half             # from now on, also for a run under way
+```
+
+- **Mach 1 to Mach 9**, by the slider in the app, or say or type "Mach 4", "half speed",
+  "slower" or "full speed". It changes at once, in the middle of a form, and does not
+  disturb Claude.
+- **Ctrl+Alt+Minus** and **Ctrl+Alt+Plus** do the same from anywhere.
+- At half speed, Mach 4.5, each step takes about twice as long, and the page scrolls
+  smoothly to the next field. Claude's thinking and pages that load are not slowed down.
+
+The show lets every click through, and is left out of the pictures that Claude gets.
 
 ## Loops
 
@@ -222,12 +272,13 @@ are not a sandbox.
 | | Skydive | Mach Nine |
 | --- | --- | --- |
 | Operate any app by mouse and keyboard | Yes | Yes |
-| Type or talk | Built-in voice | Both. Its hearing is weaker; it does not talk back |
+| An app of its own | Yes | Yes: a box to type into and a slider |
+| Type or talk | Built-in voice | Both, talking only in a terminal so far. Its hearing is weaker; it does not talk back |
 | Summon and stop by hotkey | Yes | Yes |
 | Your input overrides it | Yes | Yes |
 | Pauses before risky actions | Yes | Yes, waits for your OK |
-| Draws on screen to show you | Shapes and text | A circle with a caption |
-| Cursor speed, faster tier | Yes | `--mouse-ms`, `--fast` |
+| Draws on screen to show you | Shapes and text | Pointer, frame, captions, a list of steps; a circle to point something out |
+| Cursor speed, faster tier | Yes | `--pace`, also while it works; `--fast` |
 | Sees the screen | Live video | Snapshots between steps |
 | Starts while you are still talking | Yes | Yes, at your first pause |
 | Learns by watching you | Not compared | `watch`, then `--like` |

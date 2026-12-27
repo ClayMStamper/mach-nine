@@ -221,6 +221,45 @@ part of the same task. Do nothing final while they are still talking, nor on a p
 made before the last thing they said. "Stop" is an order to the program, never
 something for the model to consider.
 
+## 13b. The show beside the work ★
+
+Somebody who watches a machine race through a form sees a flicker, and has to take its
+word for the rest.
+
+*Conflict:* people follow a hand that moves from place to place; the fastest way to fill a
+field has no hand in it at all. Moving one for show would make the work wait for its own
+picture, and give it new ways to go wrong.
+
+**Therefore:** let the work say in passing where it is, and let something else show it: a
+pointer, a frame, a caption, and a list of what was done and what comes next. The show has
+its own thread and windows that no click can hit. It is never asked anything, so nothing
+it does or fails to do can reach the work.
+
+## 13c. The speed is in the user's hand ★
+
+*Conflict:* the same run should be over in seconds, and be slow enough to follow. Which of
+the two depends on the moment, not on the task.
+
+**Therefore:** one number, from Mach 1 to Mach 9, that can be changed from anywhere, at any time, and that is looked
+at in the middle of every wait. Full speed adds nothing. At half, each step gets twice its
+time: a part before it, for the page to scroll and the eye to arrive, and the rest after it,
+to see what it did. Never between aiming and pressing (9). An order about speed is for the
+program, not for Claude, and holds nothing up (13a).
+
+## 13d. A word in the doorway ★
+
+*Conflict:* to say something the user needs a box with the keyboard in it; the work needs
+the front window, and the keyboard with it. Whoever has the one takes it from the other.
+
+**Therefore:** let them take turns, and say whose it is. While it works, the box is one thin
+line that no click or key can reach. Ctrl+Alt+9, or a hand on the mouse, first lets the step
+under way end, then holds everything, and only then opens the box. Enter gives the front back
+to the window it came from. Nothing is lost by asking for a word, so nobody has to hesitate
+before doing it; stopping for good is a separate thing (Esc).
+
+The box itself knows nothing. It is a face for the same program (1), which runs behind it
+unseen, so that there is one way of working and not two.
+
 ## 14. The stopwatch in the wall ★★
 
 **What is not measured drifts, and a speed-up that breaks something is worthless.**
@@ -434,3 +473,31 @@ somebody else's words**, so it now takes several, and looks beyond what is in si
 The practice form had been built from what hosted forms are said to be like. Looking at one
 took two minutes and explained both refusals: a field of one pixel, and a star that is a
 text of its own. The practice form has both now. A mock is worth what was looked at to make it.
+
+**v8, 1.0. To be watched, and to be talked to.** The user liked how fast it was and could not
+follow it, so the request was for the opposite of all that had been built. It turned out not to
+be a contradiction: the show costs the work nothing at full speed because it is only told, and
+slowing down is a wait in two places.
+
+- **Half has to be half.** The first version took three times as long at half speed: each step
+  got at least 200 ms before it was stretched, and most steps are shorter than that. With 85,
+  half speed takes 2.1 times as long and a quarter 4.0 times.
+- **"It is only a picture" was a belief.** The show had its own thread, and its windows let clicks
+  through; three tests failed all the same. It asked the browser where each field was, thirty
+  times a second, and its frame was a window that lay across the field. Neither was in the way of
+  a click, and both were in the way of the *question* what a click would hit (9). Switching the
+  parts on one by one took two minutes and named the frame. It is four strips now, asks nobody
+  anything, and a form takes 2.35 s with it and without.
+- **A frozen window** held up a search for tabs for nine minutes, by never answering. It had
+  been there in every version. The test that was then written for it left its own frozen window
+  behind, which held up the next test: the same fault, one level up.
+- **Moving the mouse meant stop**, and a slider can only be reached with the mouse. So in the
+  app it means pause. The rule behind it stays: a hand on the mouse always wins.
+- **A test waited for words to be gone** that were on the screen all along, in the window where
+  the test was being written.
+- **The wrong window, again.** The check was made before each field, and once in some twenty runs
+  the window closed between the check and the keys. It belongs where the harm is done: before every
+  key. That still leaves the one that is already on its way, which can only be owned up to.
+- **A notification stopped everything.** It held the keyboard, and 32 runs in a row could not reach
+  their window. Four polite ways to ask were refused, and a click on the title bar was not. Two
+  imitations of it were too weak to show the fault; the test now raises a real one.

@@ -14,7 +14,7 @@ in version 0.4, and that 0.5 fixes. Tests are in `src/` unless a file is named.
 | Another program comes to the front between two steps | Stops; nothing is typed | `ground`: nothing_is_typed_into_a_window_that_jumps_in_front, a_program_that_arrives_between_two_turns |
 | Another window **of the same program** does. **Found** | The same. It used to look only at the program | `roam`: another_window_of_the_same_program |
 | A window arrives in the middle of a long text. **Found** | Typing stops within 16 characters, and says how far it got | `faults`: a_window_that_arrives_in_the_middle_of_a_text |
-| The window being filled in closes, and the one behind has a field of the same name. **Found** when a test wrote a note into a real program | A step reads only the window it is meant for, and only a press can lead to another. The plan stops, and says that the window is gone. Before, all 200 steps of the test went on into the wrong one | `faults`: what_was_meant_for_a_closed_window |
+| The window being filled in closes, and the one behind has a field of the same name. **Found** when a test wrote a note into a real program | A step reads only the window it is meant for, and only a press can lead to another. The plan stops, and says that the window is gone. Before, all 200 steps of the test went on into the wrong one. The window is checked again before every single key | `faults`: what_was_meant_for_a_closed_window |
 | A window never says what tabs it has. **Found** when a search hung for nine minutes | Every window gets 1.2 seconds. One that has not answered is left out, and not asked again until it does | `roam`: a_frozen_window_holds_nothing_up |
 | Calculator, Settings and other Store apps all look like one program. **Found** | Each is told by the app inside the frame, for guards and permissions alike | `roam`: any_tab_of_any_window |
 | A window that was just minimized still counts as in front. **Found** | It is restored before it is used | `roam`: a_window_put_away |
@@ -76,6 +76,39 @@ in version 0.4, and that 0.5 fixes. Tests are in `src/` unless a file is named.
 | `watch` cannot have its hotkey. **Found** | Refuses to start. It used to run with no way to stop it | none: seen by hand |
 | No monitor is on. **Found** | No picture, rather than an empty one that ends the conversation | no_monitor_means_no_picture |
 
+## The show gets in the way
+
+| What goes wrong | What it does | Test |
+| --- | --- | --- |
+| The pointer or frame catches a click, or hides what is under it from Mach Nine | Its windows let every click through, and never take the front | `show`: the_show_is_in_nobodys_way |
+| It makes the browser slow, and unsure of what is under the pointer. **Found**: a frame in one window across the field, though see-through and hollow, cost half as much time again, and presses failed as "covered" | The frame is four strips, the pointer stands beside its target, and the show asks other programs nothing | `show`: at_full_speed_the_show_is_free, the_show_is_not_under_the_pointer |
+| It ends up in the pictures that Claude gets | Windows leaves them out; if it cannot, there is no show | `show`: the_show_is_in_nobodys_way |
+| The show fails or hangs | It has its own thread, and is never waited for | by design |
+| It stays on screen after the work | It goes when the round is over or stopped | `show`: stopping_does_not_wait_for_the_show |
+| At a low speed, stopping or speeding up has to wait for the step to end | Every wait looks for both, about ten times a second | `show`: stopping_does_not_wait_for_the_show, the_speed_changes_in_the_middle_of_a_step |
+| Slowing down leaves time between aiming and pressing | The waits are before the aim and after the press; 80 ms for the hand to rest is the only one between | by design |
+| "The pay is 100, not so fast" is taken for an order about speed, or the other way round | Only words that are about nothing else count | `pace`: orders_about_speed_are_understood, what_is_about_the_task_is_left_alone |
+| Ctrl is still down from the hotkey when it clicks | It lets go of held keys before each click | by design |
+
+## A notification has the keyboard
+
+| What goes wrong | What it does | Test |
+| --- | --- | --- |
+| A notification of Windows takes the front and refuses to give it up, so no window can be reached. **Found** when it failed 32 test runs in a row | After the polite ways, it clicks an empty part of the title bar of the window it wants: no tab, no button, nothing on top | `roam`: a_notification_that_keeps_the_keyboard_is_got_past, with a real one |
+| A page that opened meanwhile never had the keyboard, and never says what is in it: fields in plain sight, and none to be found | Going to a browser window that says nothing takes the front from it for a moment and gives it back | the same |
+
+## The app
+
+| What goes wrong | What it does | Test |
+| --- | --- | --- |
+| The box takes the front in the middle of a step, and the rest is typed into it | It waits for the step to end first, and the step waits before the next one | `bar`: the_user_can_change_their_mind_on_the_way |
+| Work goes on behind the box while the user is typing | Every step, field and wait stops for it | `bar`: the_user_can_change_their_mind_on_the_way |
+| The status line covers what is to be pressed, or is read as part of the screen | It lets clicks through, is left out of pictures and lists of windows | `bar`: from_the_box_to_the_answer |
+| Left open all day, it keeps other runs from the mouse | Idle, it lets go when another one asks | `bar`: an_idle_app_makes_way_for_another_run |
+| A prompt of several lines arrives as its first line | Line breaks are carried along | `bar`: from_the_box_to_the_answer |
+| Claude is not installed, or its process dies | The reason is under the box, and the next prompt starts afresh | `bar`: it_says_why_nothing_happens |
+| "Slower" is taken for a task | Orders about speed never reach Claude | `bar`: the_slider_goes_from_mach_1_to_mach_9 |
+
 ## The first real applications
 
 Five were sent on a hosted job site. What went wrong there:
@@ -100,7 +133,15 @@ Five were sent on a hosted job site. What went wrong there:
 - One tool server in 28 such runs ended without a word during a task. Claude started
   another and finished correctly. It has not happened again since every process
   began to record how it ends, so the cause is not known.
+- One key can still go astray when a window closes by itself while it is being typed into,
+  and the next window of the same program has the keyboard in a field already. The key was on
+  its way, and Windows hands it on. Typing stops there, and Claude is told to look and put
+  it right. Fields that are set directly, which is most of them, are not affected.
 - A field's length limit, as above.
+- In a window that is only pixels, waiting ended too early once in some 250 tries, with a
+  blinking caret in it. Claude then gets a picture of the page before and has to look again.
+- The first press on the app's slider went unnoticed once in some 30 runs of its test. It
+  could not be brought about again; the test now says more when it is.
 - Two programs that ask a browser what is under a point at the same moment get each
   other's answers. The pilot then refuses to click rather than guess, so a screen
   reader running beside it may slow it down.

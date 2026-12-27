@@ -21,6 +21,9 @@ pub struct Overlay(u32, isize);
 impl Overlay {
     /// Changes what a caption says, in place.
     pub fn say(&self, text: &str) {
+        if self.0 == 0 {
+            return;
+        }
         let window = HWND(self.1 as *mut _);
         let (_, width) = fitted(text);
         unsafe {
@@ -48,6 +51,9 @@ fn fitted(text: &str) -> (String, i32) {
 
 impl Drop for Overlay {
     fn drop(&mut self) {
+        if self.0 == 0 {
+            return;
+        }
         unsafe {
             let _ = PostThreadMessageW(self.0, WM_QUIT, WPARAM(0), LPARAM(0));
         }
@@ -142,6 +148,10 @@ fn caption(text: &str, center_x: i32, top: i32) -> Option<HWND> {
 
 /// A status line at the top of the primary monitor.
 pub fn banner(text: &str, lifetime: Option<Duration>) -> Overlay {
+    // The app says it in its own place.
+    if crate::front::bar().is_some() {
+        return Overlay(0, 0);
+    }
     let text = text.to_string();
     show(lifetime, move || {
         let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
