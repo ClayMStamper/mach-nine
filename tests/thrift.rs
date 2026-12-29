@@ -202,7 +202,7 @@ fn a_picture_shows_what_failed_and_no_more() {
     let site = Site::start();
     let mut tools = Tools::start("");
     let _browser = Browser::open(&site.url("/apply/7"));
-    tools.go_to("Apply");
+    tools.go_to("Apply: Gameplay Engineer");
     tools.act(json!([{"do": "wait", "text": "Country"}]));
     let size = |text: &str| {
         let line = text

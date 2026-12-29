@@ -162,8 +162,8 @@ seen for the first time, two of each kind on the practice site, `balanced`, toke
 - **There is an end to it.** An item that has read 100,000 tokens, or fails the same way three
   times, is left for you.
 
-Real forms are harder. Ten of them took 190,000 tokens each with 1.2.0; 1.3.0 has not been
-tried on any.
+Real forms are harder. Twenty of them took 51,000 tokens each with 1.3, failed tries included;
+the ten before that took 190,000 each with 1.2.0.
 
 ## Watch it work
 

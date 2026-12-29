@@ -351,3 +351,48 @@ fn round_buttons_without_an_answer_are_still_missed() {
     assert!(!said.contains("Word of mouth"), "{said}");
     assert!(sent(&site).is_empty());
 }
+
+fn at_host_with(query: &str) -> (Site, Browser, Tools) {
+    let site = Site::start();
+    let allowed = format!("127.0.0.1:{} | click | submit application\n", site.port);
+    let mut tools = Tools::start(&allowed);
+    let browser = Browser::open(&site.url(&format!("/host?{query}")));
+    tools.go_to("Join us");
+    let ready = tools.act(json!([{"do": "wait", "text": "Submit application"}]));
+    assert!(!ready.failed, "{}", ready.text);
+    (site, browser, tools)
+}
+
+/// A host put in an old file that it had kept. The one button there took that away,
+/// and was pressed as if it asked for a new one. The number to dial was in two pieces.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_file_the_host_kept_is_replaced() {
+    let (_site, _browser, mut tools) = at_host_with("kept");
+    let cv = json!(resume(&tools.home));
+    assert!(tools.see().text.contains("Remove file"));
+    for (name, value) in [("Cover Letter", cv), ("Country", json!("United States +1"))] {
+        let r = tools.act(json!([{"do": "fill", "fields": {name: value}}]));
+        println!("   {name}: {} ms", r.took.as_millis());
+        assert!(!r.failed, "{name}: {}", r.text);
+    }
+    let view = tools.see().text;
+    assert!(
+        !view.contains("old-letter.pdf") && view.contains("ada-resume.pdf"),
+        "{view}"
+    );
+}
+
+/// A page that keeps its form and complains was watched to the end of the wait.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_complaint_after_submit_is_heard_at_once() {
+    let (_site, _browser, mut tools) = at_host_with("picky");
+    faults_of(&mut tools);
+    let r = tools.act(json!([{"do": "click", "el": "Submit application"},
+        {"do": "wait", "text": "Application Received", "ms": 20000}]));
+    let line = r.text.lines().next().unwrap();
+    println!("   {} ms: {line}", r.took.as_millis());
+    assert!(r.failed && line.contains("needs corrections"), "{line}");
+    assert!(r.took.as_millis() < 9000, "{} ms", r.took.as_millis());
+}

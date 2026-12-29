@@ -690,6 +690,26 @@ impl Ui {
         })
     }
 
+    /// Pairs of Yes and No buttons of which neither is on, by the first of each.
+    pub fn open_pairs(&self) -> Vec<u32> {
+        let ids: Vec<u32> = self
+            .order
+            .iter()
+            .filter_map(|line| match line {
+                Line::Control(id) => Some(*id),
+                Line::Text(_) => None,
+            })
+            .collect();
+        let off = |id: u32, name: &str| {
+            let c = &self.controls[&id];
+            c.kind == "button" && c.enabled && c.on == Some(false) && squash(&c.name) == name
+        };
+        ids.windows(2)
+            .filter(|two| off(two[0], "yes") && off(two[1], "no"))
+            .map(|two| two[0])
+            .collect()
+    }
+
     /// Whether there is any text in sight, besides the title.
     pub fn says_something(&self) -> bool {
         self.texts > 0
@@ -1725,11 +1745,23 @@ impl Ui {
             return true;
         }
         let r = now.rect;
-        self.glance().1.iter().any(|(_, c)| {
-            let beside = c.rect.left < r.right + 40 && c.rect.right > r.left - 40;
-            let level = c.rect.top < r.bottom && c.rect.bottom > r.top;
-            c.kind == "text" && beside && level && says_answer(&squash(&c.name), &answer)
-        })
+        let (_, seen) = self.glance();
+        let mut row: Vec<&Control> = seen
+            .iter()
+            .map(|(_, c)| c)
+            .filter(|c| {
+                let beside = c.rect.left < r.right + 40 && c.rect.right > r.left - 40;
+                let level = c.rect.top < r.bottom && c.rect.bottom > r.top;
+                c.kind == "text" && beside && level
+            })
+            .collect();
+        row.sort_by_key(|c| c.rect.left);
+        let row: Vec<String> = row.iter().map(|c| squash(&c.name)).collect();
+        // "+" and "1" may be two pieces of text.
+        row.iter().any(|said| says_answer(said, &answer))
+            || row
+                .windows(2)
+                .any(|two| two[0] == "+" && says_answer(&two.concat(), &answer))
     }
 
     /// The answer that a searching drop-down shows beside its input, which itself
@@ -1940,6 +1972,51 @@ pub fn takes_a_file(control: &Control) -> bool {
             "upload", "attach", "choose", "browse", "select", "replace", "add",
         ])
         && !says(&["delete", "remove", "autofill"])
+}
+
+/// A button that takes away the file that is there.
+pub fn takes_file_away(control: &Control) -> bool {
+    let name = squash(&control.name);
+    control.kind == "button"
+        && ["delete", "remove", "clear"]
+            .iter()
+            .any(|w| name.contains(w))
+}
+
+/// Names of documents in the words of a page.
+pub fn documents(words: &str) -> Vec<String> {
+    let ends = [".pdf", ".docx", ".doc", ".rtf", ".odt"];
+    let tidy = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let mut names: Vec<String> = words
+        .split_whitespace()
+        // An address leads to a document. It does not show one that is attached.
+        .filter(|w| !w.contains('/'))
+        .map(tidy)
+        .filter(|w| ends.iter().any(|e| w.len() > e.len() && w.ends_with(e)))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// What a page says when it does not take a form: how often, and where first.
+pub fn complaints(words: &str) -> (usize, Option<usize>) {
+    let says = [
+        "needs correct",
+        "corrections",
+        "is required",
+        "are required",
+        "missing entry",
+        "missing required",
+        "please correct",
+        "please fix",
+        "please complete",
+        "can't be blank",
+        "is invalid",
+        "is not valid",
+    ];
+    let found = says.iter().map(|s| words.matches(s).count()).sum();
+    (found, says.iter().filter_map(|s| words.find(s)).min())
 }
 
 /// What a line of the page is to a question in plain text before it.
@@ -2600,6 +2677,14 @@ mod tests {
                     .is_none_or(|l| l > unseen || unseen == 0 || l > most - (out.len() - unseen))
             );
         });
+    }
+
+    #[test]
+    fn documents_and_complaints_are_found_in_the_words_of_a_page() {
+        let page = "resume/cv ada-cv.pdf https://host.test/races.pdf remove (old letter.docx) see a.pdf. pdf, doc";
+        assert_eq!(documents(page), ["a.pdf", "ada-cv.pdf", "letter.docx"]);
+        assert_eq!(complaints("full name is required for work").0, 1);
+        assert_eq!(complaints("thank you for applying"), (0, None));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use crate::desktop::TAKEN_OVER;
 use crate::overlay::{self, Answer};
 use crate::saved::{self, Answer as Saved};
-use crate::ui::{Control, Named, Ui, clip, squash};
+use crate::ui::{self, Control, Named, Ui, clip, squash};
 use crate::{busy, desktop, form, go, home, show, trace};
 
 /// Of these, the ones that also stand over a part of a page.
@@ -664,9 +664,10 @@ impl Server {
             self.ask_seconds,
         );
         desktop::activate(window);
-        // Time to let go of the mouse before moving it counts as a takeover.
+        // Moving the mouse counts as a takeover again once the hand that answered has
+        // let go of it. One that took longer than a moment had stopped the whole list.
         if matches!(answer, Answer::Once | Answer::Always) {
-            sleep(ms(700));
+            desktop::until_still(ms(700), ms(6000));
         }
         if let Some(dir) = &self.state {
             let _ = std::fs::remove_file(dir.join("confirm"));
@@ -767,8 +768,18 @@ impl Server {
             }
             holes.push((*id, format!("[{id}] {:?}", c.name), answered || list));
         }
+        for id in self.ui.open_pairs() {
+            holes.push((id, format!("[{id}] Yes or No: neither is on"), true));
+        }
+        if let Some(line) = self.other_files() {
+            holes.push((u32::MAX, line, true));
+        }
         holes.sort();
-        self.sore = holes.first().map(|h| h.0).or(self.sore);
+        self.sore = holes
+            .first()
+            .map(|h| h.0)
+            .filter(|id| *id != u32::MAX)
+            .or(self.sore);
         if holes.is_empty() {
             self.doubted = None;
             return Ok(());
@@ -794,6 +805,30 @@ impl Server {
             "not pressed: these look empty or are marked wrong: {named}. Look at each with \
              `see` and `el`: put right what is, and if all do show the right answer, press again"
         ))
+    }
+
+    /// A page that shows some document, and not one that this item is to go with.
+    /// Hosts put in what they kept from another time, even after ours.
+    fn other_files(&self) -> Option<String> {
+        let files = self.saved.iter().map(|s| std::path::Path::new(&s.value));
+        let files = files.filter(|p| p.is_absolute());
+        let name = |p: &std::path::Path| p.file_name().map(|n| squash(&n.to_string_lossy()));
+        let ours: Vec<String> = files.filter_map(name).collect();
+        if ours.is_empty() {
+            return None;
+        }
+        let words = self.ui.all_words();
+        let others: Vec<String> = ui::documents(&words)
+            .into_iter()
+            .filter(|d| !ours.iter().any(|o| o.ends_with(d.as_str())))
+            .collect();
+        (!others.is_empty()).then(|| {
+            format!(
+                "the page shows {}, but this item goes with {}",
+                others.join(", "),
+                ours.join(", ")
+            )
+        })
     }
 
     /// Nothing is sent with a question in it that the model does not know of.
@@ -1347,6 +1382,17 @@ impl Server {
                 if quiet && !form && self.ui.says_something() {
                     return Err(format!(
                         "{text:?} did not appear, but the form is gone and the page says something else: read it"
+                    ));
+                }
+                let words = self.ui.all_words();
+                let before = self.before_press.as_deref().unwrap_or("");
+                let (now, at) = ui::complaints(&words);
+                if form && now > ui::complaints(before).0 {
+                    let from = at.unwrap_or(0).saturating_sub(60);
+                    let from = (from..).find(|i| words.is_char_boundary(*i)).unwrap_or(0);
+                    return Err(format!(
+                        "the page did not take it, and says: {:?}",
+                        clip(&words[from..], 240)
                     ));
                 }
             }

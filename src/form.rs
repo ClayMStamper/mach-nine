@@ -129,6 +129,21 @@ fn set(ui: &mut Ui, id: u32, wanted: &Value) -> Outcome {
         "group" if Path::new(&text).is_absolute() => {
             let mut buttons = ui.choices(&control);
             buttons.retain(|c| c.kind == "button");
+            // The host may have put in a file of its own that it kept from another
+            // time. Its place is free only once that one is gone.
+            let asks = |c: &Control| ui::takes_a_file(c) || ui::is_file_field(c);
+            if !buttons.iter().any(asks)
+                && let Some(old) = buttons.iter().find(|c| ui::takes_file_away(c)).cloned()
+            {
+                let id = ui.id_of(&old).ok_or("the button of the old file moved")?;
+                ui.press(&old, Some(id))?;
+                until(2500, || {
+                    buttons = ui.choices(&control);
+                    buttons.iter().any(asks)
+                });
+                buttons.retain(|c| c.kind == "button");
+                ui.refresh();
+            }
             // Beside it there may be others, for a file from elsewhere or none.
             if buttons.len() > 1 {
                 let real = buttons.iter().any(ui::is_file_field);
@@ -574,11 +589,24 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
             Err(error)
                 if seen.first().is_some_and(|o| o.name == name)
                     && ui::value_now(control).is_some_and(|v| !v.is_empty())
-                    && ui.focused().is_some_and(|f| ui.same(&f, control)) =>
+                    // Some say that the focus is on the option they would choose.
+                    && ui.focused().is_some_and(|f| {
+                        ui.same(&f, control)
+                            || ui.same(&f, &option)
+                            || f.kind == "item" && f.name == name
+                    }) =>
             {
                 last = error;
                 desktop::press("enter")?;
                 if until(1000, || ui.wears(control, &name)) {
+                    // Its list may stay, or come back, over the next question.
+                    if !until(150, || ui.options(&before).is_empty()) {
+                        desktop::press("escape")?;
+                        until(400, || ui.options(&before).is_empty());
+                        if !ui.wears(control, &name) {
+                            break;
+                        }
+                    }
                     return Ok(());
                 }
                 break;

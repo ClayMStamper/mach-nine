@@ -41,10 +41,15 @@ const $ = id => document.getElementById(id), form = $('form'), files = {};
 for (const g of document.querySelectorAll('.group')) g.querySelector('button').onclick = () => g.querySelector('input').click();
 for (const f of document.querySelectorAll('input[type=file]')) f.onchange = () => { files[f.id] = f.files[0]?.name; const box = f.closest('.group, li, label'); box.querySelector('.shown').textContent = files[f.id];
   if (box.matches('.group')) box.children[1].remove(); };
+// A host that kept a file from another time puts it in by itself. To put in another, the
+// old one has to be taken away first; only then is there a button that asks for a file.
+if (location.search.includes('kept')) { const box = $('up2').parentElement, asks = box.children[1]; asks.remove(); files.cover = 'old-letter.pdf';
+  const old = document.createElement('div'); old.innerHTML = '<p>old-letter.pdf</p><button type="button" aria-label="Remove file">x</button>'; box.append(old);
+  old.querySelector('button').onclick = () => { old.remove(); delete files.cover; box.insertBefore(asks, box.children[1]); }; }
 let country = '';
 { const input = $('country'), shell = $('shell'), all = ['Canada +1', 'United Kingdom +44', 'United States +1']; let menu;
   const close = () => { menu?.remove(); menu = null; input.setAttribute('aria-expanded', 'false'); };
-  const choose = o => { if (location.search.includes("deaf")) { close(); return; } country = o; input.value = ''; shell.querySelector('.single')?.remove(); $('hold')?.remove(); const s = document.createElement('div'); s.className = 'single'; s.innerHTML = `<div class="flag"></div><p>${o.split(' ').pop()}</p>`; shell.querySelector('.cell').prepend(s); close(); };
+  const choose = o => { if (location.search.includes("deaf")) { close(); return; } country = o; input.value = ''; shell.querySelector('.single')?.remove(); $('hold')?.remove(); const s = document.createElement('div'); s.className = 'single'; s.innerHTML = `<div class="flag"></div><p>${location.search.includes('kept') ? '<span>+</span><span> </span><span>' + o.split('+').pop() + '</span>' : o.split(' ').pop()}</p>`; shell.querySelector('.cell').prepend(s); close(); };
   const draw = () => { menu?.remove(); menu = document.createElement('div'); menu.className = 'menu'; menu.setAttribute('role', 'listbox'); for (const o of all.filter(o => o.toLowerCase().includes(input.value.toLowerCase()))) { const e = document.createElement('div'); e.setAttribute('role', 'option'); e.tabIndex = -1; e.textContent = o; e.onmousedown = ev => ev.preventDefault(); e.onclick = () => choose(o); menu.append(e); } shell.append(menu); input.setAttribute('aria-expanded', 'true'); };
   shell.querySelector('.control').onmousedown = e => { if (e.target !== input) e.preventDefault(); input.focus(); menu ? close() : draw(); }; input.oninput = draw; input.onblur = () => { input.value = ''; close(); };
   input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const first = menu?.querySelector('[role=option]'); if (first) choose(first.textContent); } if (e.key === 'Escape') close(); }; }
@@ -56,7 +61,7 @@ let school = '';
     await new Promise(r => setTimeout(r, 3200)); if (mine !== asked) return; menu.textContent = ''; menu.setAttribute('role', 'listbox');
     for (const o of ['Texas State Technical College', 'Texas State University', 'University of Texas'].filter(o => o.toLowerCase().includes(input.value.toLowerCase()))) { const e = document.createElement('div'); e.setAttribute('role', 'option'); e.textContent = o; e.onmousedown = ev => ev.preventDefault(); e.onclick = () => { close(); if (location.search.includes('deaf')) return; school = input.value = o; }; menu.append(e); } };
   input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); menu?.querySelector('[role=option]')?.click(); } }; }
-form.onsubmit = async e => { e.preventDefault(); const one = n => form.querySelector(`[name=${n}]:checked`)?.value;
+form.onsubmit = async e => { e.preventDefault(); if (location.search.includes('picky')) { $('said').textContent = 'Your form needs corrections. Missing entry for required field: Notes'; return; } const one = n => form.querySelector(`[name=${n}]:checked`)?.value;
   const state = {name: $('name').value, place: $('place').value, visa: $('visa').value, gender: $('gender').value, race: $('race').value, hybrid: one('hybrid'), heard: one('heard'), country, school, files};
   await fetch('/submit/' + (location.pathname.split('/')[2] || 'host'), {method: 'POST', body: JSON.stringify(state)}); document.body.innerHTML = '<h2>Application Received!</h2>'; };
 </script></body></html>

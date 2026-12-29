@@ -593,3 +593,17 @@ the largest was a fourth that nobody had asked for.
   whole screen for the sake of one field.
 - **Giving up is a feature.** Three fifths of all that ten applications cost went into an
   eleventh that was never sent.
+
+**v13.1, 1.3.1. Twenty real forms.** 51,000 tokens for each application that went out, with its
+failed tries, against 190,000 before; the plainest took 5,000 and one turn. What cost the rest were
+faults, and each was found by stopping the list and trying that one field by hand:
+
+- A list that says the focus is on its *option*, not on its input, was never answered with Enter,
+  and the point where the option is was reported as covered. Both are now read as the same list.
+- A host put in an old file by itself. The only button there takes it away, and was pressed as if
+  it asked for a new one. Now it is pressed for what it is, and then the new file goes in.
+- A page that keeps its form and complains was watched for 30 seconds. Now 3 or 4.
+- Before Submit it also asks after pairs of Yes and No with neither on, and after files on the
+  page that this item did not bring.
+- A hand that had just allowed something was still on the mouse, and that stopped the list. Now
+  the pointer has to come to rest first.

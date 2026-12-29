@@ -191,6 +191,19 @@ Ten real applications read 4.7 million tokens, 2.8 million of them on one that w
 | Claude names several confirmations and one is part of the opposite: "not successfully submitted" | Words after "not", "unable", "once" and the like are no proof. Nor are any without a final press before them | words_that_say_the_opposite_are_no_proof |
 | The confirmation is worded in yet another way, and 15 seconds go by | Once the form is gone and the page is at rest, it says so after 3 | `thrift`: other_words_than_expected_are_said_soon |
 
+## Seen on twenty real forms
+
+All in 1.3.0, over eight application hosts. `tests/ground/host.html` copies the first four.
+
+| What went wrong | What happens now | Test |
+| --- | --- | --- |
+| The host puts in an old file by itself. The only button there removes it, and "did not open a file dialog" | A button that takes a file away is pressed for that, and the new file goes in after it | `hosted`: a_file_the_host_kept_is_replaced |
+| The number to dial, shown as "+" and "1" in two pieces, was no answer | Pieces are read together | the same |
+| A page that kept its form and complained was watched for 30 seconds | New complaints end the wait, and are passed on | `hosted`: a_complaint_after_submit_is_heard_at_once |
+| A link to a PDF in the text of the page counted as an attached file | Addresses are left out | unit: documents_and_complaints_are_found |
+| A list with the focus on its option, "covered" for the browser, was given up | Enter counts there too, and a list that stays open is closed | by hand, on two real forms that were not sent |
+| The hand that had just allowed something moved the mouse, and stopped the list | The pointer has to rest for 0.7 seconds first, 6 at most | none: it takes a hand |
+
 ## Known and left
 
 - One application showed no confirmation after Submit, and its form was still there two

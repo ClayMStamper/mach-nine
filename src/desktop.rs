@@ -850,6 +850,23 @@ fn send(inputs: &[INPUT]) {
 
 /// Lets go of keys that are held down, by the user or by anything else: with
 /// Ctrl down, words are commands.
+/// Waits until the pointer has stayed where it is for `quiet`, but no longer than `most`.
+pub fn until_still(quiet: Duration, most: Duration) {
+    let at = || {
+        let mut at = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut at) };
+        (at.x, at.y)
+    };
+    let (start, mut last, mut since) = (Instant::now(), at(), Instant::now());
+    while since.elapsed() < quiet && start.elapsed() < most {
+        std::thread::sleep(Duration::from_millis(30));
+        let now = at();
+        if now != last {
+            (last, since) = (now, Instant::now());
+        }
+    }
+}
+
 fn free_hands() {
     let held = [
         VK_LSHIFT,
