@@ -17,7 +17,9 @@ pub const ROLE: &str = "Gameplay Engineer";
 /// Mach Nine, as every test starts it: it goes when the test does, and records
 /// nothing of the windows that were there before.
 pub fn mach9() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mach9"));
+    // Another build, to compare with.
+    let exe = std::env::var("MACH9_EXE").unwrap_or(env!("CARGO_BIN_EXE_mach9").into());
+    let mut command = Command::new(exe);
     let not_ours: Vec<String> = BEFORE.iter().map(|w| w.to_string()).collect();
     command
         .env("MACH9_PARENT", std::process::id().to_string())

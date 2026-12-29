@@ -520,7 +520,11 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
         squash(&option.name) == squash(text) || settled
     };
     // One that asks a server says so while it waits.
-    let found = until(2500, || look(ui)) || ui.shows("Loading") && until(6000, || look(ui));
+    // Some do not, and only a list that stays empty tells. A moment more costs less
+    // than another turn.
+    let found = until(2500, || look(ui))
+        || ui.shows("Loading") && until(6000, || look(ui))
+        || ui.options(&before).is_empty() && until(2000, || look(ui));
     let found = found || pick(&seen, text).is_some();
     if !found {
         // Nothing matched the search, so see what there is without one.

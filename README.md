@@ -63,6 +63,7 @@ mach9 remember "My resume is D:\me\resume.pdf"
 | --- | --- |
 | `--each <file>` | Do the task once per line of a file. `{}` stands for the line |
 | `--dry-run` | Check the list, your details and the files they name, and stop. Touches nothing |
+| `--limit <tokens>` | In a list, set an item aside once it has read this many tokens. 100,000 unless you say otherwise, 0 for no limit |
 | `--one-by-one` | In a list of addresses, do not open and plan the next page early |
 | `--listen` | Talk to it. See below |
 | `--like <name>` | Go by what you showed it under that name. Works with lists too |
@@ -140,6 +141,29 @@ practice site, twelve applications with each profile:
 
 So `balanced` reads the least and is the fastest. `thrifty` reads nearly twice as much, most of
 it with a model whose tokens cost a twentieth.
+
+### What one application costs
+
+Every turn reads the whole conversation again, so what counts is how many there are. On forms
+seen for the first time, two of each kind on the practice site, `balanced`, tokens read a job:
+
+| | 1.2.1 | 1.3.0 with saved answers |
+| --- | --- | --- |
+| Every kind of field, one page | 33,000 in 5 turns | 4,000 in 1 turn |
+| Hosted form in a frame | 9,400 in 2 to 3 turns | 3,600 in 1 turn |
+| Two pages | 8,900 in 2 to 3 turns | 7,400 in 2 turns |
+
+- **One act goes all the way.** It may finish with several wordings of a confirmation, and the
+  one that came is the proof. Before, Claude had to come back and quote it.
+- **Saved answers** go in on each page before anything is pressed. Claude is told which, and
+  only sees to the rest. What it fills in itself goes first.
+- **Pictures are small.** After a failure Claude gets the field in question, some 200 tokens
+  instead of 1,400, and the whole screen only if it asks again.
+- **There is an end to it.** An item that has read 100,000 tokens, or fails the same way three
+  times, is left for you.
+
+Real forms are harder. Ten of them took 190,000 tokens each with 1.2.0; 1.3.0 has not been
+tried on any.
 
 ## Watch it work
 
@@ -240,6 +264,7 @@ Plain text in `~/.mach9`, yours to read and edit:
 | File | Holds |
 | --- | --- |
 | `*.md` | What you want it to know: `rules.md` from `remember`, and any file you add, such as your details |
+| `answers.txt` | Answers that are the same on every form, as `Email = ada@example.test`. In a list they go in without the model. See `mach9 guide` |
 | `allowed.txt` | What you chose "Always allow this" for: one act, on one site or in one app |
 | `paths/` | The way through each site that worked: names of fields and buttons, and what drop-downs offer. Never your answers. Delete a file to forget it |
 | `shown/` | What you showed it with `watch`, values included |
@@ -364,6 +389,7 @@ MCP server with two tools, `see` and `act`.
 | `src/ui.rs` | Reading a window, telling what changed, aiming |
 | `src/go.rs` | Finding a window or a tab by its title |
 | `src/form.rs` | Filling each kind of field and reading it back |
+| `src/saved.rs` | Which saved answer belongs where on a page |
 | `src/busy.rs` | Loading or finished, for windows that are only pixels |
 | `src/home.rs` | Preferences, permissions and the ledger |
 | `src/desktop.rs` | Capture, input, windows |
@@ -392,6 +418,7 @@ cargo test --profile quick --test front  -- --ignored --test-threads 1          
 cargo test --profile quick --test faults -- --ignored --test-threads 1            # things going wrong on purpose
 cargo test --profile quick --test roam   -- --ignored --test-threads 1 --skip claude  # windows and tabs
 cargo test --profile quick --test ground -- --ignored --test-threads 1            # forms
+cargo test --profile quick --test thrift -- --ignored --test-threads 1            # saved answers, small pictures, limits
 cargo test --profile quick --test hosted -- --ignored --test-threads 1            # forms as the big hosts build them
 mach9 trace target/forensics                                                      # what they left behind
 ```

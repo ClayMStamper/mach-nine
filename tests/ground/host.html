@@ -58,5 +58,5 @@ let school = '';
   input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); menu?.querySelector('[role=option]')?.click(); } }; }
 form.onsubmit = async e => { e.preventDefault(); const one = n => form.querySelector(`[name=${n}]:checked`)?.value;
   const state = {name: $('name').value, place: $('place').value, visa: $('visa').value, gender: $('gender').value, race: $('race').value, hybrid: one('hybrid'), heard: one('heard'), country, school, files};
-  await fetch('/submit/host', {method: 'POST', body: JSON.stringify(state)}); document.body.innerHTML = '<h2>Application Received!</h2>'; };
+  await fetch('/submit/' + (location.pathname.split('/')[2] || 'host'), {method: 'POST', body: JSON.stringify(state)}); document.body.innerHTML = '<h2>Application Received!</h2>'; };
 </script></body></html>

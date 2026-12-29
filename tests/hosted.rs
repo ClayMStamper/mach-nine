@@ -175,8 +175,20 @@ fn every_press_lands_where_it_was_meant_to() {
             let before = site.received().len();
             let r = tools.act(json!([{"do": "click", "el": "Last Name"}, away,
                 {"do": "click", "el": buttons[at]}]));
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            let landed = site.received()[before..].last().cloned();
+            // Two presses, two reports: of the field, then of the button. A late one
+            // is not a stray one.
+            let sent = std::time::Instant::now();
+            while site.received().len() < before + 2 && sent.elapsed().as_millis() < 1500 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if sent.elapsed().as_millis() > 150 {
+                println!("press {n}: told after {:?}", sent.elapsed());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let landed = site
+                .received()
+                .get(before + 1..)
+                .and_then(|l| l.last().cloned());
             if r.failed || landed.as_ref().is_none_or(|l| l.1["pick"] != json!(at)) {
                 let line = r.text.lines().next().unwrap().to_string();
                 wrong.push(format!("{percent}% press {n} on {at}: {landed:?} {line}"));

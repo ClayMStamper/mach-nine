@@ -50,6 +50,8 @@ mach9 say <words>             tell the one that is running something, from anywh
   --fast                use Claude Haiku 5.5: the cheapest by far
   --model <id>          any model the Claude CLI accepts (default claude-sonnet-5-6)
   --effort <level>      how hard it thinks: low (the usual), medium, high, xhigh or max
+  --limit <tokens>      in a list, set an item aside once it has read this many tokens
+                        (default 100000, 0 for no limit)
   --dry-run             check the list, your details and the files they name, and stop
   --one-by-one          in a list, do not open and plan the next page early
   --pace <speed>        how fast to go, so you can follow: 1 to 9 for Mach 1 to Mach 9,
@@ -76,7 +78,7 @@ Be fast by making each act call do as much as you can foresee: fill every field 
 - `act` waits for the page to be ready and tells you what changed. What it does not mention has not changed, so do not call `see` after it.
 - For anything slow, such as another program finishing its work, use one `wait` with a long `ms`. Never poll.
 - `focus` goes straight to any window or tab by its title, in whatever program. `read` tells you what is in front at that point, so one act can go through several: focus, read, focus, read. Never look for a tab by hand.
-- Prefer `open`, `focus` and keyboard shortcuts to hunting through menus. Ask for an image only when words are not enough.
+- Prefer `open`, `focus` and keyboard shortcuts to hunting through menus. Look at pictures only when words are not enough, and then at one control: `see` with `el`.
 
 Be exact. Use the user's details as given. If something required is missing or you are not sure what the user would want, ask instead of guessing. What speaks for the user, such as work authorization, sponsorship, clearance, pay or a declaration, is only answered from what they told you about exactly that: an answer for one country is not one for another. Nor do you write in their name what they have not given you, such as why they want a job. If a step fails, read why before trying again. Never repeat a step that may already have sent or submitted something.
 
@@ -91,11 +93,13 @@ One kind of task is not yours to carry out: the same work for three or more sepa
 
 const ROUND: &str = "
 
-This is one round of an unattended loop. Do this one item only. End with a `finish` step: `done` with a few words copied exactly from the screen that prove it went through (words anyone would see there, not a reference number), `empty` if there is nothing left to do, `ask` if it needs the user (say what for), or `failed` (say why).
+This is one round of an unattended loop. Do this one item only. End with a `finish` step: `done` with words from the screen that prove it went through (words anyone would see there, not a reference number), `empty` if there is nothing left to do, `ask` if it needs the user (say what for), or `failed` (say why).
 
-After the final press, wait for any of the ways a site may put it, such as `successfully submitted | received your application | thank you for applying`, and finish with the words that came.
+After the final press, wait for any of the ways a site may put it, such as `successfully submitted | application submitted | application received | received your application | thank you for applying`, and in the same act `finish` with the same list: whichever came is the proof. So once you know all the answers, one act goes from the first field to the end.
 
 The user may add something while you work, for this item and those after it. Follow it, and let the latest word win, over the saved preferences too. It holds for the whole list by itself, so take no `remember` step.
+
+Some of the user's answers are saved, and the program puts them in by itself on each page, just before your next step there. It tells you which: leave those out, unless this item needs another answer, for what you fill in yourself goes first. In a path they are marked `saved`.
 
 You may be given the path that worked on this site last time: the names of its fields and buttons, in order. If you know the answers it needs, take all of it in one act, by name, from the page in front of you through to its `finish`. Include every field it names, even one that is not on the page yet: it comes up once another is answered. Add whatever this page asks beyond it. It is safe to try: the act stops at the first step that does not fit, nothing is sent while a question is new to you, and you are shown what is there instead.";
 
@@ -109,6 +113,8 @@ struct Options {
     each: Option<PathBuf>,
     repeat: Option<u32>,
     one_by_one: bool,
+    /// Tokens one item of a list may read before it is set aside. 0 is no limit.
+    limit: u64,
     dry_run: bool,
     /// What to file these runs under, if the user named it.
     kind: Option<String>,
@@ -128,6 +134,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         each: None,
         repeat: None,
         one_by_one: false,
+        limit: LIMIT,
         dry_run: false,
         kind: None,
         like: None,
@@ -150,6 +157,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                     Some(pace.ok_or("--pace takes 1 to 9, half, full or a percentage from 11%")?);
             }
             "--no-show" => options.show = false,
+            "--limit" => options.limit = u64::from(number("--limit")?),
             "--repeat" => options.repeat = Some(number("--repeat")?),
             "--model" => options.mind.model = args.next().ok_or("--model needs a value")?,
             "--effort" => {
@@ -628,6 +636,10 @@ struct Session {
     spent: std::collections::HashMap<String, Read>,
     /// Calls that failed in this task.
     trouble: u32,
+    /// How often each thing has gone wrong in it.
+    faults: std::collections::HashMap<String, u32>,
+    /// Why this round was given up.
+    set_aside: Option<String>,
     /// The stronger mind has taken over in this conversation.
     stepped_up: bool,
     /// What Claude had to read for its latest turn.
@@ -654,6 +666,20 @@ const LONG: u64 = 40_000;
 fn long() -> u64 {
     let given = std::env::var("MACH9_LONG").ok();
     given.and_then(|n| n.parse().ok()).unwrap_or(LONG)
+}
+
+/// Tokens that one item of a list may read. The ten real applications that went
+/// through on 2026-12-28 took 190,000 each, and one that never did 2,800,000.
+const LIMIT: u64 = 100_000;
+
+/// The same thing gone wrong this often will not go right the next time.
+const SAME: u32 = 3;
+
+/// What went wrong, without the numbers that differ from one try to the next.
+fn fault(said: &str) -> String {
+    let line = said.lines().next().unwrap_or("");
+    let what = line.split_once("failed: ").map_or(line, |(_, what)| what);
+    what.chars().filter(|c| !c.is_ascii_digit()).collect()
 }
 
 /// How long Claude may say nothing, with no step of its own under way. Its
@@ -743,6 +769,23 @@ impl Session {
         tell_bar(&json!({"step": format!("Stuck, so {who} takes over")}));
     }
 
+    /// Whether to leave this item to the user instead of paying for more of the same.
+    /// Asked between two steps, so nothing is under way.
+    fn enough(&self) -> Option<String> {
+        let tokens: u64 = self.spent.values().map(|r| r.all).sum();
+        if self.options.limit > 0 && tokens >= self.options.limit {
+            return Some(format!(
+                "set aside after {}k tokens (--limit)",
+                tokens / 1000
+            ));
+        }
+        let (what, _) = self.faults.iter().find(|(_, times)| **times >= SAME)?;
+        let what = crate::ui::clip(what, 160);
+        Some(format!(
+            "set aside, as this went wrong {SAME} times: {what}"
+        ))
+    }
+
     /// Another Claude for one that is gone.
     fn start_over(&mut self) -> std::io::Result<()> {
         self.fresh_desk(false)?;
@@ -768,6 +811,8 @@ impl Session {
         self.answer.clear();
         self.spent.clear();
         self.trouble = 0;
+        self.faults.clear();
+        self.set_aside = None;
         self.banner = Some(overlay::banner(
             "Mach Nine is driving · move the mouse or press Esc twice to stop",
             None,
@@ -1165,6 +1210,7 @@ impl Session {
             let ended = match outcome.split('\t').next().unwrap_or("") {
                 _ if !undisturbed => "stopped",
                 _ if failed => "failed",
+                "" if self.set_aside.is_some() => "ask",
                 "" => "said",
                 "done" => "done",
                 "empty" => "empty",
@@ -1347,6 +1393,7 @@ impl Session {
                                 let line = said.lines().next().unwrap_or("");
                                 println!("    ! {}", crate::ui::clip(line, 300));
                                 if self.busy.is_some() && DRIVING.load(SeqCst) {
+                                    *self.faults.entry(fault(said)).or_default() += 1;
                                     self.step_up();
                                 }
                             }
@@ -1365,6 +1412,19 @@ impl Session {
                                 self.pilot.interrupt();
                                 self.unwinding = true;
                             }
+                            return Ok(Some(Value::Null));
+                        }
+                        if looping
+                            && self.busy.is_some()
+                            && DRIVING.load(SeqCst)
+                            && let Some(why) = self.enough()
+                        {
+                            let _ = std::fs::remove_file(self.pilot.state.join("turn"));
+                            self.pilot.interrupt();
+                            println!("  ■ {why}");
+                            crate::trace::event("set aside", json!({"faults": self.faults.len()}));
+                            self.answer.clone_from(&why);
+                            self.set_aside = Some(why);
                             return Ok(Some(Value::Null));
                         }
                     }
@@ -1683,6 +1743,8 @@ pub fn run(args: Vec<String>) {
         paused: false,
         unwinding: false,
         trouble: 0,
+        faults: Default::default(),
+        set_aside: None,
         stepped_up: false,
         context: 0,
         asked: String::new(),

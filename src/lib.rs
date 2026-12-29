@@ -22,6 +22,7 @@ mod overlay;
 mod pace;
 mod paint;
 mod rest;
+mod saved;
 mod setup;
 mod show;
 mod trace;

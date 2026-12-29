@@ -145,6 +145,24 @@ Gender, ethnicity, disability, veteran status: decline to say. No newsletters or
 Anything else about me that is not written here: ask me.
 ```
 
+Plain answers that are the same on every form also go into `~/.mach9/answers.txt`, one on a
+line. In a list, the program puts these in by itself, without paying a model to:
+
+```text
+Full name = Ada Practice
+Email = ada@example.test
+Phone = 5125550147
+GitHub | GitHub URL = https://github.com/example
+are you*authorized to work in the united states* = Yes
+```
+
+On the left is the name of the field or the question, in full; ` | ` stands between several,
+and `*` for anything. The usual other names of name, email, phone, LinkedIn, resume and cover
+letter are known. Resume and cover letter come from the notes of the line. An answer that fits
+two fields is not used, and no question is answered that is worded otherwise: both are left
+to Claude. Use `*` with care, above all for what speaks for the user legally: the pattern must
+name the country. Show the user this file too. Never put a password in it.
+
 All `.md` files there together may hold 20,000 characters. The rest is not read.
 
 **3. Make the list,** with the resume for each job. Check that each posting is still open,
@@ -176,6 +194,12 @@ others.
 ```powershell
 mach9 --each jobs.txt "Apply for {}"
 ```
+
+**What it may cost.** An item is set aside as `ask` once it has read 100,000 tokens, or when the
+same thing has gone wrong three times. Nothing was sent then, and its window stays open. Read
+the reason, and do not just start it again: tell the user, or take a more direct address of
+the form. `--limit 200000` allows more, `--limit 0` anything. If something final had been
+pressed, it is `uncertain` as always.
 
 It stops after three failures in a row. Some sites want an account first; expect `ask`
 there, let the user sign in, and run the command again.

@@ -174,6 +174,23 @@ In 1.0.1 a task froze on a heading called "Pay, resume and odds".
 | The tests answered a question that could not be seen, and passed | They start the tools hidden, as Claude does, and answer only what is in sight | all of them |
 | A tool server stays behind at the end and keeps a processor core busy, caught in the clean-up of the accessibility library | It leaves without that clean-up | `faults`: a_tool_server_is_gone_when_nobody_asks_any_more |
 
+## What costs too much
+
+Ten real applications read 4.7 million tokens, 2.8 million of them on one that was never sent.
+
+| What goes wrong | What it does | Test |
+| --- | --- | --- |
+| **One item goes on and on.** Every turn reads all before it again | At 100,000 tokens it is set aside for the user, between two steps, with its window open. After a final press it is `uncertain` | `thrift`: an_item_that_costs_too_much_is_set_aside |
+| The same step fails again and again | Three times is the end. Numbers do not count, so "Button 1" and "Button 2" are the same | `thrift`: what_keeps_going_wrong_is_given_up |
+| Each failure is followed by a picture of the whole screen, which every later turn reads again | The field in question with its label, a seventh of that. The whole screen if asked once more | `thrift`: a_picture_shows_what_failed_and_no_more |
+| A place in an old picture is taken for one in the latest | Each picture says that x and y refer to it alone, and a place outside of it is refused | the same |
+| **A saved answer goes to the wrong question** | The whole name has to fit. What fits two fields, or has two answers, is left to Claude. Nothing is put in on a page with a password field, in another window, or after the final press | `thrift`: an_answer_to_something_else_is_not_used; answers_go_by_the_whole_name |
+| It overrules what the user wants for this one item | What Claude fills in goes first, before and after | `thrift`: what_claude_fills_in_goes_before_what_is_saved |
+| It does not go in | The step stops and says so, once. Claude sees to it | `thrift`: a_saved_answer_that_does_not_fit_is_said_once |
+| A page that Claude has not seen has a question of round buttons that the page draws itself. They are a pixel in size, and were left out of what is new | Then the question around them is what is new, and Submit is held back | `thrift`: an_answer_to_something_else_is_not_used |
+| Claude names several confirmations and one is part of the opposite: "not successfully submitted" | Words after "not", "unable", "once" and the like are no proof. Nor are any without a final press before them | words_that_say_the_opposite_are_no_proof |
+| The confirmation is worded in yet another way, and 15 seconds go by | Once the form is gone and the page is at rest, it says so after 3 | `thrift`: other_words_than_expected_are_said_soon |
+
 ## Known and left
 
 - One application showed no confirmation after Submit, and its form was still there two

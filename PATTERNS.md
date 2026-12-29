@@ -574,3 +574,22 @@ help from the model. The faults behind that were put on a practice page and take
   field, needs no spot.
 - **The hidden thing is often the real one.** Pages hide the file field and draw a button for it,
   each in its own way. The field is always the same, and opens the same window.
+
+**v13, 1.3.0. Turns, not tokens.** The aim was a tenth of the cost. Three savings were built, and
+the largest was a fourth that nobody had asked for.
+
+- **What is known need not be thought.** A name and an address are the same on every form, so the
+  program puts them in. By itself this saved little: a turn that says less is still a turn.
+- **The last turn was for reading aloud.** Every new site cost one just to quote the confirmation.
+  Now the plan names the ways it may be put, and the page decides which. A job on an unknown form
+  went from five turns to one.
+- **A guess needs a stricter judge.** Words that Claude has seen can prove what it says. Words it
+  expects can also be found in "not successfully submitted". So these count only after a final
+  press, only if new, and not after a word that turns them round.
+- **Leaving out is a promise too.** Told that some answers go in by themselves, Claude no longer
+  looks at each question. The first test of that sent a form past a question nobody had seen,
+  whose buttons were a pixel in size, and only the page itself held it back.
+- **Look where it hurts.** Nearly all pictures were asked for right after a failure, and showed a
+  whole screen for the sake of one field.
+- **Giving up is a feature.** Three fifths of all that ten applications cost went into an
+  eleventh that was never sent.

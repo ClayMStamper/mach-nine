@@ -3,7 +3,7 @@
 //! The model says what should be true; this makes it so, checks it, and
 //! speaks up only when it cannot. See PATTERNS.md.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::desktop::TAKEN_OVER;
 use crate::overlay::{self, Answer};
+use crate::saved::{self, Answer as Saved};
 use crate::ui::{Control, Named, Ui, clip, squash};
 use crate::{busy, desktop, form, go, home, show, trace};
 
@@ -134,8 +135,21 @@ struct Threshold {
 
 struct Server {
     ui: Ui,
-    /// The monitor that picture coordinates refer to.
+    /// The monitor that is being worked on.
     monitor: RECT,
+    /// What the last picture showed, which its x and y refer to.
+    pictured: Option<RECT>,
+    /// The control that the last failure was about.
+    sore: Option<u32>,
+    /// What the user has saved for this round, and the window it is for.
+    saved: Vec<Saved>,
+    round: HWND,
+    /// What has been put in of it, or was filled in by the model instead.
+    put: HashSet<(String, String)>,
+    /// What the model knows will be put in.
+    promised: HashSet<(String, String)>,
+    /// What the model has filled in, by name.
+    own: HashSet<String>,
     /// Shared with the front end: `turn`, `confirm`, `acted` and `outcome`.
     state: Option<PathBuf>,
     /// The turn the current batch of steps belongs to.
@@ -178,6 +192,8 @@ struct Server {
 #[derive(Clone, PartialEq, Debug)]
 enum Went {
     Fill(String),
+    /// Put in from what the user has saved.
+    Saved(String),
     Click(String),
     Key(String),
     Wait,
@@ -211,9 +227,14 @@ fn tell_way(way: &[Went], lists: &HashMap<String, Vec<String>>) -> String {
         None => format!("{name:?}"),
     };
     let mut out: Vec<String> = Vec::new();
-    let mut filling = false;
+    let (mut filling, mut saved) = (false, false);
     for step in way {
         match step {
+            Went::Saved(name) if saved => {
+                let last = out.last_mut().expect("one came before");
+                *last += &format!(", {name:?}");
+            }
+            Went::Saved(name) => out.push(format!("saved {name:?}")),
             Went::Fill(name) if filling => {
                 let last = out.last_mut().expect("a fill came before");
                 *last += &format!(", {}", field(name));
@@ -226,6 +247,7 @@ fn tell_way(way: &[Went], lists: &HashMap<String, Vec<String>>) -> String {
             Went::Proof(text) => out.push(format!("finish done, proof {text:?}")),
         }
         filling = matches!(step, Went::Fill(_));
+        saved = matches!(step, Went::Saved(_));
     }
     out.join("; ")
 }
@@ -267,9 +289,16 @@ impl Server {
             && !self.guided.contains(&place)
             && let Some(path) = home::path(&place)
         {
+            // Without what was saved then, it has to be filled in like the rest.
+            let path = if self.saved.is_empty() {
+                path.replace("saved \"", "fill \"")
+            } else {
+                path
+            };
             text += &format!("path that worked on this site last time: {path}\n");
             self.guided.push(place);
         }
+        text += &self.promise();
         // Custom-drawn programs say almost nothing, so fall back to pixels.
         // Not from behind another window, though: they would be its pixels.
         let image = (image || (find.is_none() && self.ui.sparse())) && self.ui.eyes.is_none();
@@ -281,6 +310,7 @@ impl Server {
             self.shown = glance;
             let (width, height) = desktop::view_size(self.monitor);
             let picture = desktop::screenshot(self.monitor);
+            self.pictured = Some(self.monitor);
             // An empty picture would be refused, and the whole conversation with it.
             if picture.is_empty() {
                 text += "there is no picture: no monitor is on\n";
@@ -295,7 +325,182 @@ impl Server {
     }
 
     fn to_screen(&self, x: i64, y: i64) -> Result<(i32, i32), String> {
-        on_monitor(self.monitor, x, y)
+        on_monitor(self.pictured.unwrap_or(self.monitor), x, y)
+    }
+
+    /// A picture of one control and what is around it: a tenth of the tokens of the
+    /// whole screen, which every later turn would read again.
+    fn look_at(&mut self, id: u32) -> Result<Vec<Value>, String> {
+        if self.ui.eyes.is_some() {
+            return Err("there are no pictures from behind another window".into());
+        }
+        let mut control = self.ui.find_again(id)?;
+        if !control.visible {
+            crate::ui::scroll_to(&control);
+            sleep(ms(200));
+            control = self.ui.find_again(id)?;
+        }
+        self.monitor = desktop::monitor();
+        let around = close_up(control.rect, self.monitor)
+            .ok_or_else(|| format!("[{id}] is not on the screen"))?;
+        let picture = trace::time("close-up", || desktop::screenshot(around));
+        if picture.is_empty() {
+            return Err("there is no picture: no monitor is on".into());
+        }
+        self.pictured = Some(around);
+        let (width, height) = desktop::view_size(around);
+        let text = format!(
+            "[{id}] {:?} and what is around it: {width}x{height}. x and y now refer to this picture alone\n",
+            control.name
+        );
+        Ok(vec![
+            json!({"type": "text", "text": text}),
+            json!({"type": "image", "mimeType": "image/jpeg", "data": STANDARD.encode(picture)}),
+        ])
+    }
+
+    /// What `see` gives.
+    fn see(&mut self, arguments: &Value) -> (Vec<Value>, bool) {
+        self.wait_while_paused();
+        let image = arguments["image"].as_bool().unwrap_or(false);
+        let pointed = !arguments["el"].is_null();
+        if image || pointed {
+            let _ = self.take_the_wheel();
+        }
+        if pointed {
+            let seen = self
+                .element(arguments)
+                .and_then(|id| id.ok_or_else(|| "`el` is a number or a name".to_string()))
+                .and_then(|id| self.look_at(id));
+            return match seen {
+                Ok(content) => (content, false),
+                Err(error) => (vec![json!({"type": "text", "text": error})], true),
+            };
+        }
+        // After a failure, what is wanted is nearly always the thing that failed.
+        if image
+            && let Some(id) = self.sore.take()
+            && let Ok(mut content) = self.look_at(id)
+        {
+            let more = "This is where it went wrong. For the whole screen, ask once more.\n";
+            content.push(json!({"type": "text", "text": more}));
+            return (content, false);
+        }
+        let find = arguments["find"].as_str().filter(|f| !squash(f).is_empty());
+        (self.look(image, true, find), false)
+    }
+
+    // ------------------------------------------------------------ saved answers
+
+    /// The same field of the same page.
+    fn slot(&self, name: &str) -> (String, String) {
+        (self.ui.address.clone(), saved::plain(name))
+    }
+
+    /// Where saved answers are still to go in, in the window of this round.
+    fn owed(&self) -> Vec<saved::Place> {
+        let front = self.ui.window();
+        if self.saved.is_empty() || self.before_press.is_some() || front != self.round {
+            return Vec::new();
+        }
+        let mut owed = saved::places(&self.ui, &self.saved);
+        owed.retain(|p| !self.put.contains(&self.slot(&p.name)));
+        owed
+    }
+
+    /// Tells the model what it need not fill in.
+    fn promise(&mut self) -> String {
+        let owed = self.owed();
+        let new: Vec<_> = owed
+            .into_iter()
+            .filter(|p| !self.promised.contains(&self.slot(&p.name)))
+            .collect();
+        if new.is_empty() {
+            return String::new();
+        }
+        for place in &new {
+            let slot = self.slot(&place.name);
+            self.promised.insert(slot);
+        }
+        let list: Vec<String> = new
+            .iter()
+            .map(|p| format!("{:?} = {}", clip(&p.name, 80), clip(&p.answer.value, 60)))
+            .collect();
+        format!(
+            "saved answers, put in by the program with your next step, so leave them out: {}\n",
+            list.join("; ")
+        )
+    }
+
+    /// Notes what the model fills in itself, which goes before what was saved.
+    fn note_own(&mut self, steps: &[Value]) {
+        if self.saved.is_empty() {
+            return;
+        }
+        let keys = steps.iter().filter_map(|s| s["fields"].as_object());
+        for key in keys.flat_map(|f| f.keys()) {
+            let number = key.trim_matches(['[', ']']).parse::<u32>().ok();
+            let name = match number {
+                Some(id) => self.ui.lasting_name(id).or_else(|| {
+                    let c = self.ui.controls.get(&id)?;
+                    Some(c.name.clone())
+                }),
+                None => Some(key.clone()),
+            };
+            if let Some(name) = name {
+                self.own.insert(saved::plain(&name));
+            }
+        }
+    }
+
+    /// Puts in the saved answers that this page asks for, once each.
+    fn put_in_saved(&mut self) -> Result<(), String> {
+        if self.saved.is_empty() || self.before_press.is_some() {
+            return Ok(());
+        }
+        self.ui.refresh();
+        let mut wrong = Vec::new();
+        // One answer can bring up another question.
+        for _ in 0..40 {
+            self.wait_while_paused();
+            if self.stopped() {
+                return Err(TAKEN_OVER.into());
+            }
+            let mut owed = self.owed().into_iter();
+            let own = |p: &saved::Place| {
+                let answers = |n: &String| p.answer.is_for(n);
+                self.own.contains(&saved::plain(&p.name)) || self.own.iter().any(answers)
+            };
+            let Some(place) = owed.find(|p| !own(p)) else {
+                break;
+            };
+            let slot = self.slot(&place.name);
+            self.put.insert(slot);
+            let value = place.answer.as_value();
+            show::note(&format!("Saved: {}", clip(&place.name, 60)));
+            let result = trace::time("saved", || {
+                if place.question {
+                    form::fill_named(&mut self.ui, &place.name, &value).and_then(|r| r)
+                } else {
+                    form::fill(&mut self.ui, place.id, &value)
+                }
+            });
+            match result {
+                Ok(()) => self.went(Went::Saved(place.name)),
+                Err(error) => {
+                    self.sore = Some(place.id);
+                    wrong.push(error);
+                }
+            }
+            self.ui.refresh();
+        }
+        if wrong.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "a saved answer did not go in, so see to it yourself: {}",
+            wrong.join("; ")
+        ))
     }
 
     /// The control a step means: by number, or by its exact name.
@@ -563,6 +768,7 @@ impl Server {
             holes.push((*id, format!("[{id}] {:?}", c.name), answered || list));
         }
         holes.sort();
+        self.sore = holes.first().map(|h| h.0).or(self.sore);
         if holes.is_empty() {
             self.doubted = None;
             return Ok(());
@@ -585,8 +791,8 @@ impl Server {
         }
         self.doubted = here;
         Err(format!(
-            "not pressed: these look empty or are marked wrong: {named}. Look at the page: \
-             put right what is, and if all of them do show the right answer, press again"
+            "not pressed: these look empty or are marked wrong: {named}. Look at each with \
+             `see` and `el`: put right what is, and if all do show the right answer, press again"
         ))
     }
 
@@ -652,6 +858,11 @@ impl Server {
         let action = step["do"].as_str().ok_or("missing `do`")?;
         let text = step["text"].as_str().unwrap_or("");
         let id = self.element(step)?;
+        // The page is there by now, and nothing on it has been pressed yet.
+        if matches!(action, "fill" | "click" | "key") {
+            self.put_in_saved()?;
+        }
+        self.sore = id;
         let control = match id {
             Some(id) => Some(self.ui.find_again(id)?),
             None => match (whole(&step["x"]), whole(&step["y"])) {
@@ -840,12 +1051,14 @@ impl Server {
                     return Err("finish needs `status`: done, empty, failed or ask".into());
                 }
                 let say = step["say"].as_str().unwrap_or("");
+                let mut text = text.to_string();
                 if status == "done" && (self.looping || !text.is_empty()) {
-                    self.proven(text)?;
+                    text = self.proven(&text)?;
                     if self.looping {
-                        self.keep_way(text);
+                        self.keep_way(&text);
                     }
                 }
+                let text = text.as_str();
                 if !self.looping && say.is_empty() {
                     return Err("finish needs `say`: what to tell the user".into());
                 }
@@ -888,25 +1101,40 @@ impl Server {
         Ok(())
     }
 
-    /// Proof has to be there, and has to be new since the last final press.
-    fn proven(&mut self, text: &str) -> Result<(), String> {
-        if text.trim().len() < 4 {
+    /// Proof has to be there, and has to be new since the last final press. Of several
+    /// wordings one is enough, but only right after such a press: nobody saw them
+    /// first. Gives back the one that was there.
+    fn proven(&mut self, text: &str) -> Result<String, String> {
+        let several = either(text).count() > 1;
+        let sent = self.before_press.is_some();
+        if several && !sent {
+            return Err(
+                "nothing was sent just now, so give the words that are on the screen".into(),
+            );
+        }
+        let least = if several { 12 } else { 4 };
+        let mut wanted: Vec<&str> = either(text).filter(|t| t.len() >= least).collect();
+        if wanted.is_empty() {
             return Err("`done` needs proof: words copied from the screen".into());
         }
-        let wanted = squash(text);
-        if self
-            .before_press
-            .as_ref()
-            .is_some_and(|b| b.contains(&wanted))
-        {
+        let before = self.before_press.clone().unwrap_or_default();
+        wanted.retain(|t| !before.contains(&squash(t)));
+        if wanted.is_empty() {
             return Err(format!(
                 "{text:?} was on the page before it was sent, so it proves nothing"
             ));
         }
         let start = Instant::now();
-        // New since the press is what counts, whether or not it is in sight.
-        let sent = self.before_press.is_some();
-        while !self.ui.shows(text) && !(sent && self.ui.all_words().contains(&wanted)) {
+        loop {
+            for one in &wanted {
+                // New since the press is what counts, whether or not it is in sight.
+                let there =
+                    self.ui.shows(one) || sent && self.ui.all_words().contains(&squash(one));
+                // Guessed words can be part of the opposite.
+                if there && !(several && is_denied(&self.ui.all_words(), &squash(one))) {
+                    return Ok(one.to_string());
+                }
+            }
             if start.elapsed() > ms(2000) || self.stopped() {
                 return Err(format!(
                     "{text:?} is not on screen, so it does not prove this is done"
@@ -914,7 +1142,6 @@ impl Server {
             }
             sleep(ms(60));
         }
-        Ok(())
     }
 
     fn fill(&mut self, step: &Value) -> Result<(), String> {
@@ -938,7 +1165,10 @@ impl Server {
             });
             show::end(result.is_ok());
             match (result, name) {
-                (Err(error), _) => wrong.push(error),
+                (Err(error), _) => {
+                    self.sore = Some(id);
+                    wrong.push(error);
+                }
                 (Ok(()), Some(name)) => self.went(Went::Fill(name)),
                 (Ok(()), None) => self.way = None,
             }
@@ -982,7 +1212,14 @@ impl Server {
             show::end(matches!(result, Ok(Ok(()))));
             match result {
                 Ok(Ok(())) => self.went(Went::Fill(key.clone())),
-                Ok(Err(error)) | Err(error) => wrong.push(error),
+                Ok(Err(error)) | Err(error) => {
+                    self.sore = match self.ui.named(key) {
+                        Named::Control(id) => Some(id),
+                        Named::Question(answers) => answers.first().copied(),
+                        Named::Several | Named::Nothing => self.sore,
+                    };
+                    wrong.push(error);
+                }
             }
             since = Instant::now();
         }
@@ -1101,6 +1338,18 @@ impl Server {
                 }
                 return Ok(());
             }
+            // The form is gone and the page has long come to rest: it has said what it
+            // has to say, in other words than these.
+            if !gone && self.before_press.is_some() && start.elapsed() > ms(3000) {
+                let quiet = self.ui.ready(ms(300), || !self.stopped());
+                self.ui.refresh();
+                let form = self.ui.has_form();
+                if quiet && !form && self.ui.says_something() {
+                    return Err(format!(
+                        "{text:?} did not appear, but the form is gone and the page says something else: read it"
+                    ));
+                }
+            }
             // Now and then a new browser window draws nothing until it has lost
             // the front and got it back.
             if !there && !gone && !woken && start.elapsed() > ms(1200) {
@@ -1200,6 +1449,8 @@ impl Server {
             None => (wanted, None),
         };
         let start = Instant::now();
+        let item = std::fs::read_to_string(dir.join("item")).unwrap_or_default();
+        self.saved = saved::all(&item);
         if slot.is_none() {
             self.ui.refresh();
         }
@@ -1238,6 +1489,7 @@ impl Server {
                     }
                     sleep(ms(50));
                 }
+                self.round = self.ui.window();
                 let view = self.look(false, true, None);
                 view[0]["text"].as_str().unwrap_or("").to_string()
             }
@@ -1258,7 +1510,9 @@ impl Server {
         };
         let steps = &steps;
         self.reads.clear();
+        self.sore = None;
         self.wait_while_paused();
+        self.note_own(steps);
         if let Err(error) = self.take_the_wheel() {
             return (vec![json!({"type": "text", "text": error})], true);
         }
@@ -1401,7 +1655,12 @@ impl Server {
             if moved {
                 self.ui.forget();
             }
-            content.extend(self.look(arguments["image"].as_bool().unwrap_or(false), false, None));
+            let image = arguments["image"].as_bool().unwrap_or(false);
+            let sore = self.sore.filter(|_| image && failure.is_some());
+            content.extend(self.look(image && sore.is_none(), false, None));
+            if let Some(Ok(close)) = sore.map(|id| self.look_at(id)) {
+                content.extend(close);
+            }
         }
         show::note("Claude is thinking…");
         (content, failure.is_some())
@@ -1426,7 +1685,23 @@ fn steps_of(arguments: &Value) -> Result<Vec<Value>, String> {
     }
 }
 
-/// A whole number, however it was written.
+/// Whether words are only there to say that it is not so.
+fn is_denied(all: &str, wanted: &str) -> bool {
+    let mut places = all.match_indices(wanted).peekable();
+    places.peek().is_some()
+        && places.all(|(at, _)| {
+            let before = all[..at].split_whitespace().rev().take(3);
+            let mut before = before.map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+            before.any(|w| {
+                matches!(
+                    w,
+                    "not" | "never" | "cannot" | "unable" | "failed" | "before" | "once" | "after"
+                ) || w.ends_with("n't")
+                    || w.ends_with("n’t")
+            })
+        })
+}
+
 /// The wordings of which any will do.
 fn either(text: &str) -> impl Iterator<Item = &str> {
     text.split(" | ").map(str::trim).filter(|t| !t.is_empty())
@@ -1457,6 +1732,33 @@ fn on_monitor(monitor: RECT, x: i64, y: i64) -> Result<(i32, i32), String> {
         monitor.left + (x as f64 * scale) as i32,
         monitor.top + (y as f64 * scale) as i32,
     ))
+}
+
+/// The part of the monitor that shows a control with its label and what is said
+/// about it, for some 200 tokens.
+fn close_up(control: RECT, monitor: RECT) -> Option<RECT> {
+    const MOST: (i32, i32) = (600, 280);
+    let axis = |from: i32, to: i32, before: i32, after: i32, most: i32, low: i32, high: i32| {
+        let size = (to - from + before + after)
+            .clamp(most / 2, most)
+            .min(high - low);
+        let start = (from - before).clamp(low, high - size);
+        (start, start + size)
+    };
+    let m = monitor;
+    let (x, y) = (
+        (control.left + control.right) / 2,
+        (control.top + control.bottom) / 2,
+    );
+    let there = (m.left..m.right).contains(&x) && (m.top..m.bottom).contains(&y);
+    let (left, right) = axis(control.left, control.right, 30, 30, MOST.0, m.left, m.right);
+    let (top, bottom) = axis(control.top, control.bottom, 60, 70, MOST.1, m.top, m.bottom);
+    there.then_some(RECT {
+        left,
+        top,
+        right,
+        bottom,
+    })
 }
 
 fn presses(action: &str) -> bool {
@@ -1564,9 +1866,10 @@ fn tools() -> Value {
     json!([
         {
             "name": "see",
-            "description": "Read the front window in full: numbered controls and text. `find` searches it, including what is off screen. `image` adds a picture.",
+            "description": "Read the front window in full: numbered controls and text. `find` searches it, including what is off screen. `el` gives a small picture of one control and what is around it. `image` adds the whole screen, at ten times the cost.",
             "inputSchema": {"type": "object", "properties": {
                 "find": {"type": "string"},
+                "el": {"type": ["integer", "string"]},
                 "image": {"type": "boolean"}
             }}
         },
@@ -1582,7 +1885,7 @@ fn tools() -> Value {
                             "do": {"enum": ["fill", "click", "double_click", "right_click", "type", "key", "wait", "open", "focus", "scroll", "drag", "read", "point", "remember", "list", "finish"]},
                             "el": {"type": ["integer", "string"], "description": "control number, or its exact name"},
                             "fields": {"type": "object", "description": "fill: control number (or exact name, or question) to value. Text, true/false, an option's name (also for a group), a list of them, or a full file path for an upload button."},
-                            "text": {"type": "string", "description": "type: the text. key: e.g. ctrl+s. wait: words you are sure will appear, or several joined by ' | ' of which any will do, or none to wait until the page is ready. open: app, file or URL. focus: part of the title of a window or a tab, in any program. read: words to look for, or none for the whole window. point: caption. remember: a lasting preference. list: the task for one item, with {}. finish: proof, words quoted from the screen."},
+                            "text": {"type": "string", "description": "type: the text. key: e.g. ctrl+s. wait: words you are sure will appear, or several joined by ' | ' of which any will do, or none to wait until the page is ready. open: app, file or URL. focus: part of the title of a window or a tab, in any program. read: words to look for, or none for the whole window. point: caption. remember: a lasting preference. list: the task for one item, with {}. finish: proof, words quoted from the screen, or the same several as in the wait before it."},
                             "items": {"type": "array", "items": {"type": "string"}, "description": "list: one line for each item"},
                             "say": {"type": "string", "description": "finish: one short sentence for the user"},
                             "gone": {"type": "boolean", "description": "wait until the words are gone"},
@@ -1619,6 +1922,13 @@ pub fn serve() {
     let mut server = Server {
         ui: Ui::new().expect("Windows UI Automation is unavailable"),
         monitor: desktop::monitor(),
+        pictured: None,
+        sore: None,
+        saved: Vec::new(),
+        round: HWND::default(),
+        put: HashSet::new(),
+        promised: HashSet::new(),
+        own: HashSet::new(),
         state: std::env::var_os("MACH9_DIR").map(PathBuf::from),
         turn: None,
         number: 0,
@@ -1688,15 +1998,7 @@ pub fn serve() {
                 let name = params["name"].as_str().unwrap_or("?");
                 let span = trace::begin(&format!("call {name}"), trace::bare(arguments));
                 let work = AssertUnwindSafe(|| match params["name"].as_str() {
-                    Some("see") => {
-                        server.wait_while_paused();
-                        let image = arguments["image"].as_bool().unwrap_or(false);
-                        if image {
-                            let _ = server.take_the_wheel();
-                        }
-                        let find = arguments["find"].as_str().filter(|f| !squash(f).is_empty());
-                        (server.look(image, true, find), false)
-                    }
+                    Some("see") => server.see(arguments),
                     Some("act") => server.act(arguments),
                     _ => (vec![json!({"type": "text", "text": "unknown tool"})], true),
                 });
@@ -1709,7 +2011,8 @@ pub fn serve() {
                     .iter()
                     .map(|c| c["text"].as_str().map_or(0, str::len))
                     .sum();
-                span.end(json!({"failed": failed, "characters": size}));
+                let pictures = content.iter().filter(|c| c["type"] == "image").count();
+                span.end(json!({"failed": failed, "characters": size, "pictures": pictures}));
                 if let Some(dir) = &server.state {
                     let _ = std::fs::remove_file(dir.join("working"));
                 }
@@ -1745,6 +2048,64 @@ fn end_lost(before: &str, now: &str, typed: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_close_up_holds_the_control_and_stays_small_and_on_the_monitor() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let m = rect(-1920, 0, 0, 1080);
+        for c in [
+            rect(-1900, 10, -1400, 50),
+            rect(-30, 1060, -5, 1078),
+            rect(-1200, 500, -1180, 520),
+            rect(-1920, 0, 0, 1080),
+        ] {
+            let r = close_up(c, m).unwrap();
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            assert!(w <= 600 && h <= 280 && w * h / 750 < 230, "{w}x{h}");
+            assert!(r.left >= m.left && r.right <= m.right && r.top >= 0 && r.bottom <= 1080);
+            if c.right - c.left < 540 {
+                assert!(
+                    r.left <= c.left
+                        && r.right >= c.right
+                        && r.top <= c.top
+                        && r.bottom >= c.bottom
+                );
+            }
+        }
+        assert!(close_up(rect(10, 10, 20, 20), m).is_none());
+    }
+
+    #[test]
+    fn words_that_say_the_opposite_are_no_proof() {
+        let all = |s: &str| is_denied(s, "successfully submitted");
+        assert!(all(
+            "your application was not successfully submitted. try again"
+        ));
+        assert!(all("once successfully submitted, you hear from us"));
+        assert!(all("it wasn't successfully submitted"));
+        assert!(!all("your application was successfully submitted"));
+        assert!(!all("not yet? it was successfully submitted"));
+        assert!(!all("nothing of the kind"));
+    }
+
+    #[test]
+    fn a_path_tells_saved_answers_apart() {
+        let way = [
+            Went::Saved("Email".into()),
+            Went::Saved("Phone".into()),
+            Went::Fill("Why us?".into()),
+            Went::Click("Submit".into()),
+        ];
+        assert_eq!(
+            tell_way(&way, &HashMap::new()),
+            r#"saved "Email", "Phone"; fill "Why us?"; click "Submit""#
+        );
+    }
 
     #[test]
     fn only_a_lost_end_is_typed_again() {

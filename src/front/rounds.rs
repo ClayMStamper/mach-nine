@@ -151,6 +151,7 @@ impl Line {
             .and_then(|()| write("turn", &turn))
             .map_err(|e| e.to_string())?;
         let page = page_of(&item).unwrap_or(&item);
+        write("item", &item).map_err(|e| e.to_string())?;
         pilot.open(page, Some(self.opened), session.events.clone());
         self.opened += 1;
         self.waiting.push_back(Ahead {
@@ -419,6 +420,7 @@ fn go_through(
             count += 1;
             session.label(count, all);
             let page = each.then(|| page_of(&item)).flatten();
+            let _ = std::fs::write(session.pilot.state.join("item"), &item);
             session.begin(&words, page);
         }
         let result = loop {
@@ -474,6 +476,8 @@ fn go_through(
             _ if pressed => "uncertain",
             _ if !undisturbed => "stopped",
             "ask" => "ask",
+            // The user can finish it from where it is. Another try would cost as much.
+            _ if session.set_aside.is_some() => "ask",
             _ => "failed",
         };
         let note = format!("{proof} {}", session.answer);

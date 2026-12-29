@@ -268,9 +268,33 @@ fn list_run(stop_at: Option<f32>, in_a_sentence: bool) {
          sponsorship, now or later: no. 8 years of experience. Can start 2027-02-01. Engines shipped with: Unreal \
          Engine and Godot only. Why I want to work there: \"I like fast, careful tools.\" Anything else: \"No.\" \
          Gender: decline to say. No newsletters or other emails. I confirm that the information is accurate. I approve submitting on the practice site 127.0.0.1.")).unwrap();
+    if kind == "host" {
+        let mut profile = std::fs::read_to_string(home.join("profile.md")).unwrap();
+        profile += " Race: decline to say. School: Texas State University. Heard about the job from: news \
+            outlet. Yes to being aware that a role is hybrid. Location to apply for: Foster City, CA. \
+            Transcript and portfolio: use the resume file. No cover letter.";
+        std::fs::write(home.join("profile.md"), profile).unwrap();
+    }
+    // MACH9_SAVED=1 lets the program put in what needs no thought.
+    if std::env::var_os("MACH9_SAVED").is_some() {
+        let answers = format!(
+            "First name = Ada\nLast name = Practice\nFull name = Ada Practice\nEmail = ada@example.test\n\
+             Phone = 5125550147\nLocation = Austin, Texas\nCountry = United States\nState = Texas\n\
+             Resume = {resume}\nLinkedIn = https://example.test/ada\n\
+             *authorized to work in the United States* = Yes\n*sponsorship* = No\n\
+             Years of experience = 8\nEarliest start date = 2027-02-01\nGender = Decline to say\n\
+             I confirm this information is accurate = Yes\nRace* = Decline to say\n\
+             School = Texas State University\nHow did you hear about us? = News outlet\n"
+        );
+        std::fs::write(home.join("answers.txt"), answers).unwrap();
+    }
     let list = home.join("jobs.txt");
     let items: Vec<String> = (0..count)
-        .map(|i| site.url(&format!("/{kind}/{}{i}", 7 + i % 3)))
+        .map(|i| match kind.as_str() {
+            // Every kind of field that a real host has, and one address each.
+            "host" => site.url(&format!("/host/{i}")),
+            _ => site.url(&format!("/{kind}/{}{i}", 7 + i % 3)),
+        })
         .collect();
     std::fs::write(&list, items.join("\n")).unwrap();
     let browser = Browser::open(&site.url("/elsewhere"));
@@ -334,7 +358,20 @@ fn list_run(stop_at: Option<f32>, in_a_sentence: bool) {
     let total = start.elapsed().as_secs_f32();
     let received = site.received();
     let right = |sent: &serde_json::Value| {
-        if kind == "careers" {
+        if kind == "host" {
+            let cv = "ada-resume.pdf";
+            sent["name"] == "Ada Practice"
+                && sent["place"] == "Foster City, CA"
+                && sent["visa"] == "No"
+                && sent["gender"] == "Decline to self-identify"
+                && sent["race"] == "Decline to self-identify"
+                && sent["hybrid"] == "Yes"
+                && sent["heard"] == "News outlet"
+                && sent["country"] == "United States +1"
+                && sent["school"] == "Texas State University"
+                && sent["files"]["lever"] == cv
+                && sent["files"]["green"] == cv
+        } else if kind == "careers" {
             sent["first"] == "Ada"
                 && sent["last"] == "Practice"
                 && sent["email"] == "ada@example.test"

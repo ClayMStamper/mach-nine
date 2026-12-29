@@ -111,6 +111,34 @@ pub fn run(options: &Options) -> i32 {
         ));
     }
 
+    // Names only: what they stand for may be private.
+    let answers = home::read_text(&home::dir().join("answers.txt")).unwrap_or_default();
+    let saved = crate::saved::read(&answers);
+    if options.each.is_some() {
+        let names: Vec<&str> = saved.iter().map(|a| a.names[0].as_str()).collect();
+        let names = if names.is_empty() {
+            "none".into()
+        } else {
+            names.join(", ")
+        };
+        println!("\nSaved answers it puts in without Claude, from answers.txt: {names}");
+        match options.limit {
+            0 => println!("There is no limit to what one item may cost."),
+            most => println!("An item is set aside for you after {most} tokens."),
+        }
+    }
+    let lines = answers.lines().map(str::trim);
+    let lines = lines
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .count();
+    if saved.len() < lines {
+        wrong.push(format!(
+            "{} of the lines in answers.txt are not of the form `name = answer`, or ask for a password",
+            lines - saved.len()
+        ));
+    }
+    texts.push(("answers.txt".into(), answers));
+
     for (place, text) in &texts {
         let there = |path: &str| Path::new(path).is_file();
         for path in files_in(text, there).iter().filter(|p| !there(p)) {

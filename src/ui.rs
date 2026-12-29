@@ -682,6 +682,19 @@ impl Ui {
         !self.seen.is_empty() && controls.count() + self.texts < 3
     }
 
+    /// Whether the page has anything to fill in, the browser's own bar aside.
+    pub fn has_form(&self) -> bool {
+        self.controls.values().any(|c| {
+            let size = (c.rect.right - c.rect.left).min(c.rect.bottom - c.rect.top);
+            c.is_field() && size > 2 && !self.is_around_page(c)
+        })
+    }
+
+    /// Whether there is any text in sight, besides the title.
+    pub fn says_something(&self) -> bool {
+        self.texts > 0
+    }
+
     /// Refreshes the controls without telling the model anything.
     pub fn refresh(&mut self) {
         self.read_window(false);
@@ -847,6 +860,38 @@ impl Ui {
             let c = &self.controls[&id];
             c.kind == "button" && !FRAME.contains(&squash(&c.name).as_str())
         })
+    }
+
+    /// Everything on the page that may be asking for something, as it is called.
+    pub fn asked_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for line in &self.order {
+            match line {
+                Line::Control(id) => {
+                    let c = &self.controls[id];
+                    if self.takes(*id, false) {
+                        names.push(c.name.clone());
+                    }
+                }
+                Line::Text(text) => names.push(tail(text).to_string()),
+            }
+        }
+        names.extend(self.questions().into_iter().map(|q| q.question));
+        let mut seen = HashSet::new();
+        names.retain(|n| !n.trim().is_empty() && seen.insert(squash(n)));
+        names
+    }
+
+    /// Whether an answer can go in here, or a file.
+    pub fn takes(&self, id: u32, file: bool) -> bool {
+        let Some(c) = self.controls.get(&id).filter(|c| c.enabled) else {
+            return false;
+        };
+        if file {
+            c.kind == "group" || is_file_field(c) || takes_a_file(c)
+        } else {
+            c.kind == "group" || c.is_field() && c.kind != "radio"
+        }
     }
 
     /// The button to press for a file, when this is the invisible field behind
@@ -1049,6 +1094,27 @@ impl Ui {
                 || answered.iter().any(|a| contains(&a.rect, &c.rect));
             if c.is_field() && c.enabled && size > 2 && !known && !self.is_around_page(c) {
                 out.push(format!("[{id}] {}", c.describe(false)));
+            }
+        }
+        // Round buttons can be drawn by the page, and themselves be next to nothing.
+        // Then it is the question around them that is new.
+        for line in &self.order {
+            let Line::Control(id) = line else { continue };
+            let group = &self.controls[id];
+            if group.kind != "group" || group.name.trim().is_empty() {
+                continue;
+            }
+            let mut choices = self.controls.values();
+            let choices: Vec<&Control> = choices
+                .by_ref()
+                .filter(|c| c.kind == "radio" && contains(&group.rect, &c.rect))
+                .collect();
+            let tiny =
+                |c: &&&Control| (c.rect.right - c.rect.left).min(c.rect.bottom - c.rect.top) <= 2;
+            let open = !choices.is_empty() && choices.iter().all(|c| c.on != Some(true));
+            let known = self.answered.contains(id) || self.aware.contains(&mark(group));
+            if open && !known && choices.iter().any(|c| tiny(&c)) {
+                out.push(format!("[{id}] {}", group.describe(false)));
             }
         }
         for asked in self.questions() {
