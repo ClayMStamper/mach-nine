@@ -138,6 +138,28 @@ their forms.
 | Asked about a spot while its page moves, Edge goes on giving the old answer for that very spot, for good. Yes, No and the entries of lists were "covered" by nothing, mostly below full speed | It asks only once the page is at rest, and then about other spots on the same button, with more proof | the same |
 | Trying other spots could press what lies on top | It never did in 12 tries at each speed | `hosted`: what_is_under_a_veil_is_not_pressed |
 
+## The third batch of real applications
+
+Ten forms on five hosts. All of these were **found** there, and are fixed in 1.2.1. The practice
+page `tests/ground/host.html` has the hosts' own markup, and is also shown in a frame of another
+site, and in a browser that tells all it can, as it does for a screen reader.
+
+| What happens | What it does | Test |
+|---|---|---|
+| **A choice is reported as made, and was not.** What was typed to search a list reads like the answer in the field, whether it was chosen or not | The last letter is left out of the search, so the whole answer can only come from the choice. If none is made, the search is taken back out | `hosted`: a_choice_that_is_not_taken_is_no_success |
+| A drop-down lands on the answer after the right one. The page is laid out with lists, and their items were counted as options, but only in a browser that names them | Only what can be selected is an option | `hosted`: items_of_the_page_are_no_options |
+| In a frame of another site, a browser goes on saying "the page" for a spot once the page around it has scrolled, and "covered" was the end of it | If it is the frame's own page twice, the control itself is told to act, which can reach nothing else | `hosted`: a_form_in_another_sites_frame, a_talkative_frame |
+| An open list lies over a button, and the browser names the button | If the right answer is the first that the search found and the field has the keyboard, Enter chooses it | the same |
+| A file field is hidden behind a button before it, a label or a drawing, or its group has three buttons | The field itself is told to open the file window | the same |
+| A list of countries shows only a flag and "+1", so it counted as empty and Submit was refused | The number to dial stands for its country | a_number_to_dial_stands_for_its_country |
+| Once "Yes" is on, the browser still says that "No" is required and invalid | A set of round buttons is answered when one of them is on, and not before | `hosted`: round_buttons_without_an_answer |
+| A list that asks a server says "Loading" for longer than the wait | It is given six seconds more | `hosted`: the_hosts_own_markup |
+| A field has no name, only a question above it | It goes by that question, if there is only one such | a_field_without_a_name_goes_by_the_question |
+| The file window counts as a stranger in a list with several windows | A window's own dialogs belong to it | not brought about: files are now attached without pressing twice |
+
+The tests had a fault of their own. The app is found by the class of its window, so with the
+user's own app open they typed into that one, and it asked the real Claude. They now refuse to run.
+
 ## A question nobody could see
 
 In 1.0.1 a task froze on a heading called "Pay, resume and odds".

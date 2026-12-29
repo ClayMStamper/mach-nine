@@ -258,6 +258,7 @@ fn test_name() -> String {
                     || f.starts_with("bench::")
                     || f.starts_with("roam::")
                     || f.starts_with("faults::")
+                    || f.starts_with("hosted::")
             });
             let own = ours
                 .rfind(|f| !f.contains("::common::"))
@@ -343,6 +344,14 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<(String, Value)>>) {
             .replace("__QUERY__", &query)
     } else if path.starts_with("/modern/") {
         include_str!("../ground/modern.html").to_string()
+    } else if path.starts_with("/host") {
+        include_str!("../ground/host.html").to_string()
+    } else if let Some(port) = path.strip_prefix("/framed/") {
+        // Another name for the same place is another site to the browser, which
+        // then keeps the frame in a process of its own, as it does with real hosts.
+        format!(
+            "<!doctype html><meta charset=utf-8><title>Join us: Host form</title><style>body{{margin:0;font:16px system-ui}}iframe{{border:0;width:760px;height:2400px;float:right}}</style><h1>Practice Studio</h1><iframe title=Application src=\"http://localhost:{port}/host\"></iframe><p>About the role.</p>"
+        )
     } else if path == "/panel" {
         include_str!("../ground/panel.html").into()
     } else if let Some(about) = path.strip_prefix("/desk/") {
@@ -433,6 +442,12 @@ impl Browser {
     /// Opens a page in its own window with an empty, temporary profile.
     pub fn open(url: &str) -> Self {
         Self::start(&[&format!("--app={url}")])
+    }
+
+    /// The same, telling all that it can, as it does for a screen reader. Then
+    /// even the items that a page is laid out with have names.
+    pub fn open_talkative(url: &str) -> Self {
+        Self::start(&["--force-renderer-accessibility", &format!("--app={url}")])
     }
 
     /// An ordinary window with these pages as its tabs.

@@ -547,10 +547,11 @@ impl Server {
     /// The page has the last word anyway: it does not send with a hole either.
     fn complete(&mut self) -> Result<(), String> {
         self.ui.refresh();
+        let settled = self.ui.settled_radios();
         let mut holes: Vec<(u32, String, bool)> = Vec::new();
         for (id, c) in &self.ui.controls {
             let empty = c.value.is_empty() && matches!(c.kind, "edit" | "combobox");
-            let wrong = c.invalid && c.is_field();
+            let wrong = c.invalid && c.is_field() && !settled.contains(id);
             if !(wrong || c.required && empty) {
                 continue;
             }
@@ -697,7 +698,23 @@ impl Server {
         }
         match action {
             "click" | "double_click" | "right_click" => {
-                let (x, y) = self.target(step)?;
+                self.ui.misled = false;
+                let (x, y) = match (self.target(step), &control) {
+                    (Ok(point), _) => point,
+                    (Err(_), Some(control)) if self.ui.misled && action == "click" => {
+                        if self.stopped() {
+                            return Err(TAKEN_OVER.into());
+                        }
+                        if !crate::ui::invoke(control) {
+                            return Err(format!("{:?} would not act", control.name));
+                        }
+                        if let Some(id) = id {
+                            self.ui.has_answered(id);
+                        }
+                        return Ok(());
+                    }
+                    (Err(error), _) => return Err(error),
+                };
                 desktop::move_to(x, y, Duration::ZERO);
                 show::arrive();
                 if self.stopped() {
@@ -1161,7 +1178,8 @@ impl Server {
     fn astray(&self, there: &[isize]) -> Option<String> {
         let mine = self.mine?;
         let front = unsafe { GetForegroundWindow() };
-        (front != mine && there.contains(&(front.0 as isize))).then(|| desktop::title(front))
+        let other = front != mine && !desktop::related(front, mine);
+        (other && there.contains(&(front.0 as isize))).then(|| desktop::title(front))
     }
 
     /// Opens the page the front end named, and leaves it what the model would

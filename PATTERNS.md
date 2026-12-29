@@ -558,3 +558,19 @@ model to direct, a small one to do. The aim was right and the shape was not.
   help in four jobs of twelve. The help worked: all twelve were right.
 - **Asking looked like failing.** Haiku left four forms unsent, over a declaration that its
   instructions did not cover. It had done what it was told, and the test had not said.
+
+**v12, 1.2.1. A check must not be able to pass by itself.** Ten real forms went through, with much
+help from the model. The faults behind that were put on a practice page and taken away.
+
+- **The proof was made of our own typing.** A list is searched by typing the answer, and was then
+  asked whether it showed the answer. It did, chosen or not. No log had ever shown this: it was
+  found only because the page tells what it was sent. Leaving out one letter makes the check mean
+  something.
+- **What the page is made of is not what it offers.** Items that lay out a page were counted as
+  answers. The first practice page had such items and passed: the browser names them only when it
+  takes someone for a screen reader. So each test now runs in both kinds of browser.
+- **When where is in doubt, go by what.** A browser can be wrong for good about what is at a spot,
+  in a frame or under an open list. The control itself, or the keyboard that is already in the
+  field, needs no spot.
+- **The hidden thing is often the real one.** Pages hide the file field and draw a button for it,
+  each in its own way. The field is always the same, and opens the same window.

@@ -320,9 +320,21 @@ fn what_was_meant_for_a_closed_window_never_lands_in_the_next_one() {
             .act(json!([{"do": "fill", "fields": {"Notes": "mine"}}]))
             .failed
     );
-    let front = Browser::open(&site.url("/odd?front"));
-    std::thread::sleep(Duration::from_millis(1500));
-    tools.see();
+    // Windows does not always let a new window come to the front, and then it is not
+    // the one that is filled in and closed.
+    let mut front = None;
+    for _ in 0..3 {
+        drop(front.take());
+        front = Some(Browser::open(&site.url("/odd?front")));
+        std::thread::sleep(Duration::from_millis(1500));
+        if tools.see().text.contains("/odd?front") {
+            break;
+        }
+    }
+    assert!(
+        tools.see().text.contains("/odd?front"),
+        "the window to close is not in front, so nothing was tested"
+    );
     // At another moment every time: between two keys is the worst one.
     let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
     let after = Duration::from_micros(400_000 + now.subsec_micros() as u64 % 200_000);

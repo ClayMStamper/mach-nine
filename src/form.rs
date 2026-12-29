@@ -88,9 +88,18 @@ fn press_answer(ui: &mut Ui, question: &str, answers: &[u32], wanted: &Value) ->
     let id = ids.find(|id| ui.controls.get(id).is_some_and(|c| c.name == choice.name));
     let id = id.ok_or("the answer moved")?;
     show::visit(ui, &choice, &choice.name);
-    let (x, y) = ui.aim(id)?;
-    desktop::move_to(x, y, Duration::ZERO);
-    desktop::click(false, 1);
+    // A round button tells whether it is on.
+    if choice.on.is_some() {
+        ui::switch(&choice);
+        if !until(300, || ui::is_on(&choice) == Some(true)) {
+            ui.press(&choice, Some(id))?;
+            if !until(400, || ui::is_on(&choice) == Some(true)) {
+                return Err(format!("{question:?}: {:?} would not stay on", choice.name));
+            }
+        }
+    } else {
+        ui.press(&choice, Some(id))?;
+    }
     ui.has_answered(id);
     Ok(())
 }
@@ -120,6 +129,17 @@ fn set(ui: &mut Ui, id: u32, wanted: &Value) -> Outcome {
         "group" if Path::new(&text).is_absolute() => {
             let mut buttons = ui.choices(&control);
             buttons.retain(|c| c.kind == "button");
+            // Beside it there may be others, for a file from elsewhere or none.
+            if buttons.len() > 1 {
+                let real = buttons.iter().any(ui::is_file_field);
+                buttons.retain(|c| {
+                    if real {
+                        ui::is_file_field(c)
+                    } else {
+                        ui::takes_a_file(c)
+                    }
+                });
+            }
             match &buttons[..] {
                 [only] => {
                     let id = ui.id_of(only).ok_or("the upload button moved")?;
@@ -132,16 +152,18 @@ fn set(ui: &mut Ui, id: u32, wanted: &Value) -> Outcome {
         "combobox" => choose(ui, id, &control, &label, &text),
         "button" if Path::new(&text).is_absolute() => attach(ui, id, &label, &text),
         "edit" => write(ui, id, &control, &label, &text),
-        "button" if ui.is_answer(id) => {
+        // The answers to a question that was not made out are still yes and no.
+        "button"
+            if ui.is_answer(id)
+                || matches!(squash(&control.name).as_str(), "yes" | "no")
+                    && squash(&text) == squash(&control.name) =>
+        {
             let meant = squash(&text) == squash(&control.name) || text == "yes" || text == "true";
             if !meant {
                 return Err(format!("{label}: press the other answer instead"));
             }
             show::visit(ui, &control, &control.name);
-            let (x, y) = ui.aim(id)?;
-            desktop::move_to(x, y, Duration::ZERO);
-            desktop::click(false, 1);
-            Ok(())
+            ui.press(&control, Some(id))
         }
         other => Err(format!("{label} is a {other}, not a field")),
     }
@@ -242,9 +264,7 @@ fn type_over(ui: &mut Ui, id: u32, text: &str) -> Outcome {
         ui.focused()
             .is_some_and(|f| f.name == control.name && f.kind == control.kind)
     }) {
-        let (x, y) = ui.aim(id)?;
-        desktop::move_to(x, y, Duration::ZERO);
-        desktop::click(false, 1);
+        ui.press(&control, Some(id))?;
         if !until(300, || ui.focused().is_some_and(|f| f.name == control.name)) {
             return Err(format!(
                 "[{id}] {:?} would not take the keyboard",
@@ -284,9 +304,7 @@ fn switch(ui: &mut Ui, id: u32, label: &str, text: &str) -> Outcome {
     if until(300, || ui::is_on(&control) == Some(want)) {
         return Ok(());
     }
-    let (x, y) = ui.aim(id)?;
-    desktop::move_to(x, y, Duration::ZERO);
-    desktop::click(false, 1);
+    ui.press(&control, Some(id))?;
     if until(400, || ui::is_on(&control) == Some(want)) {
         Ok(())
     } else {
@@ -425,9 +443,7 @@ fn tick(ui: &mut Ui, group: &Control, label: &str, wanted: &[Value]) -> Outcome 
         show::visit(ui, choice, &choice.name);
         ui::switch(choice);
         if !until(300, || ui::is_on(choice) == Some(want)) {
-            let (x, y) = ui.aim_at(choice.clone(), None)?;
-            desktop::move_to(x, y, Duration::ZERO);
-            desktop::click(false, 1);
+            ui.press(choice, None)?;
             if !until(400, || ui::is_on(choice) == Some(want)) {
                 return Err(format!("{label}: {:?} would not change", choice.name));
             }
@@ -452,9 +468,7 @@ fn answer(ui: &mut Ui, group: &Control, label: &str, text: &str) -> Outcome {
             return Ok(());
         }
     }
-    let (x, y) = ui.aim_at(choice.clone(), None)?;
-    desktop::move_to(x, y, Duration::ZERO);
-    desktop::click(false, 1);
+    ui.press(&choice, None)?;
     match choice.on {
         Some(_) if !until(400, || ui::is_on(&choice) == Some(true)) => {
             Err(format!("{label}: {:?} would not stay chosen", choice.name))
@@ -471,24 +485,23 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
         return Ok(());
     }
     show::visit(ui, control, text);
+    let before = ui.items_now();
     // One that searches needs real typing, then a choice from what it offers.
     if ui::value_now(control).is_some() {
-        type_over(ui, id, text)?;
+        type_over(ui, id, search_for(text))?;
         // Too much detail finds nothing, so search for the first part alone.
         if let Some((first, _)) = text.split_once(',')
-            && !until(1000, || !ui.options().is_empty())
+            && !until(1000, || !ui.options(&before).is_empty())
         {
             type_over(ui, id, first.trim())?;
         }
     } else {
-        let (x, y) = ui.aim(id)?;
-        desktop::move_to(x, y, Duration::ZERO);
-        desktop::click(false, 1);
+        ui.press(control, Some(id))?;
     }
     let mut seen = Vec::new();
     let mut nearly = None;
-    let found = until(2500, || {
-        seen = ui.options();
+    let mut look = |ui: &Ui| {
+        seen = ui.options(&before);
         let Some(option) = pick(&seen, text) else {
             nearly = None;
             return false;
@@ -505,13 +518,16 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
             nearly = Some((now, Instant::now()));
         }
         squash(&option.name) == squash(text) || settled
-    }) || pick(&seen, text).is_some();
+    };
+    // One that asks a server says so while it waits.
+    let found = until(2500, || look(ui)) || ui.shows("Loading") && until(6000, || look(ui));
+    let found = found || pick(&seen, text).is_some();
     if !found {
         // Nothing matched the search, so see what there is without one.
         if ui::value_now(control).is_some_and(|v| !v.is_empty()) {
             type_over(ui, id, "")?;
             until(700, || {
-                seen = ui.options();
+                seen = ui.options(&before);
                 !seen.is_empty()
             });
         }
@@ -535,25 +551,57 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
     let mut last = String::new();
     for _ in 0..4 {
         sleep(Duration::from_millis(40));
-        seen = ui.options();
+        seen = ui.options(&before);
         let Some(option) = pick(&seen, text).cloned() else {
             continue;
         };
         let name = option.name.clone();
-        match ui.aim_at(option, None) {
-            Ok((x, y)) => {
-                desktop::move_to(x, y, Duration::ZERO);
-                desktop::click(false, 1);
+        match ui.press(&option, None) {
+            Ok(()) => {
                 if until(1000, || ui.wears(control, &name)) {
                     return Ok(());
                 }
+                forget_search(ui, id, control);
                 return Err(format!("{label} does not show {name:?} after choosing it"));
+            }
+            // In a frame, or over something else, the browser may go on saying that
+            // it is not there. The first of what a search finds is the one that
+            // Enter chooses, and whether it did is seen as always.
+            Err(error)
+                if seen.first().is_some_and(|o| o.name == name)
+                    && ui::value_now(control).is_some_and(|v| !v.is_empty())
+                    && ui.focused().is_some_and(|f| ui.same(&f, control)) =>
+            {
+                last = error;
+                desktop::press("enter")?;
+                if until(1000, || ui.wears(control, &name)) {
+                    return Ok(());
+                }
+                break;
             }
             Err(error) => last = error,
         }
     }
     let _ = desktop::press("escape");
+    forget_search(ui, id, control);
     Err(format!("{label}: {last}"))
+}
+
+/// What to type to find an answer in a list: all of it but the last letter. The
+/// whole of it would look like the answer in the field before it is one.
+fn search_for(text: &str) -> &str {
+    match text.char_indices().next_back() {
+        Some((last, _)) if text.chars().count() > 4 => &text[..last],
+        _ => text,
+    }
+}
+
+/// Takes back what was typed to search a list that then was not chosen from. Left
+/// there, it would look like an answer to everyone but the page.
+fn forget_search(ui: &mut Ui, id: u32, control: &Control) {
+    if ui::value_now(control).is_some_and(|v| !v.is_empty()) {
+        let _ = type_over(ui, id, "");
+    }
 }
 
 /// A plain drop-down: open it, find the one option that is meant, choose it.
@@ -568,10 +616,11 @@ fn choose_listed(ui: &mut Ui, control: &Control, label: &str, text: &str) -> Out
     }
     ui::focus(control);
     let page = unsafe { GetForegroundWindow() };
+    let before = ui.items_now();
     desktop::press("alt+down")?;
     let mut options = Vec::new();
     until(800, || {
-        options = ui.options();
+        options = ui.options(&before);
         !options.is_empty()
     });
     let Some(option) = pick(&options, text).cloned() else {
@@ -620,21 +669,27 @@ fn attach(ui: &mut Ui, id: u32, label: &str, path: &str) -> Outcome {
     if !file.is_file() {
         return Err(format!("{label}: there is no file {path:?}"));
     }
-    let id = ui.button_behind(id).unwrap_or(id);
     let short = file.file_name().unwrap_or_default().to_string_lossy();
-    if let Some(button) = ui.controls.get(&id) {
-        show::visit(ui, button, &short);
-    }
-    let (x, y) = ui.aim(id)?;
     let page = unsafe { GetForegroundWindow() };
-    desktop::move_to(x, y, Duration::ZERO);
-    desktop::click(false, 1);
     let dialog = || {
         let front = unsafe { GetForegroundWindow() };
         front != page && desktop::class(front) == "#32770"
     };
-    if !until(5000, dialog) {
-        return Err(format!("{label} did not open a file dialog"));
+    // The field itself is often hidden behind a button or a label of the page's own
+    // making, or drawn over by one. It opens the dialog when it is told to.
+    let field = ui.find_again(id)?;
+    let told = ui::is_file_field(&field) && {
+        show::visit(ui, &field, &short);
+        ui::invoke(&field) && until(2500, dialog)
+    };
+    if !told {
+        let id = ui.button_behind(id).unwrap_or(id);
+        let button = ui.find_again(id)?;
+        show::visit(ui, &button, &short);
+        ui.press(&button, Some(id))?;
+        if !until(5000, dialog) {
+            return Err(format!("{label} did not open a file dialog"));
+        }
     }
     let mut name = None;
     until(4000, || {
@@ -650,9 +705,9 @@ fn attach(ui: &mut Ui, id: u32, label: &str, path: &str) -> Outcome {
         return Err(format!("{label}: the file dialog would not take the path"));
     }
     let window = unsafe { GetForegroundWindow() };
-    desktop::press("enter")?;
-    // The list of suggestions can swallow the first one. Asking the dialog itself
-    // cannot reach the page behind it.
+    // Its list of suggestions can swallow an Enter. Asking the dialog itself is
+    // sooner, and cannot reach the page behind it.
+    desktop::accept(window);
     let mut closed = false;
     for _ in 0..3 {
         closed = until(1300, || !dialog());

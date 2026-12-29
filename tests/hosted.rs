@@ -187,3 +187,155 @@ fn every_press_lands_where_it_was_meant_to() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The pieces of the hosts' own markup, on a page and in another site's frame.
+fn at_host(framed: bool, talkative: bool) -> (Site, Browser, Tools) {
+    let site = Site::start();
+    let allowed = ["127.0.0.1", "localhost"]
+        .map(|host| format!("{host}:{} | click | submit application\n", site.port))
+        .concat();
+    let mut tools = Tools::start(&allowed);
+    let path = if framed {
+        format!("/framed/{}", site.port)
+    } else {
+        "/host".to_string()
+    };
+    let url = site.url(&path);
+    let browser = if talkative {
+        Browser::open_talkative(&url)
+    } else {
+        Browser::open(&url)
+    };
+    tools.go_to("Join us");
+    let ready = tools.act(json!([{"do": "wait", "text": "Submit application"}]));
+    assert!(!ready.failed, "{}", ready.text);
+    (site, browser, tools)
+}
+
+/// Every field alone, so that one fault does not hide the next.
+fn faults_of(tools: &mut Tools) -> Vec<String> {
+    let cv = json!(resume(&tools.home));
+    let mut wrong = Vec::new();
+    let view = tools.see().text;
+    println!("{view}");
+    let fields = [
+        ("Full name", json!("Ada Practice")),
+        (
+            "Which location are you applying for?",
+            json!("Foster City, CA"),
+        ),
+        ("Do you require sponsorship?", json!("Yes")),
+        ("Gender", json!("Male")),
+        ("Racei", json!("White (Not Hispanic or Latino)")),
+        ("I am aware that this is a hybrid role.", json!("Yes")),
+        ("How did you hear about us?", json!("News outlet")),
+        ("Resume/CV", cv.clone()),
+        ("Transcript", cv.clone()),
+        ("Cover Letter", cv.clone()),
+        ("Portfolio", cv),
+        ("Country", json!("United States +1")),
+        ("School", json!("Texas State University")),
+    ];
+    for (name, value) in fields {
+        let r = tools.act(json!([{"do": "fill", "fields": {name: value}}]));
+        let line = r.text.lines().next().unwrap_or("").to_string();
+        println!("   {name:42} {:>5} ms  {line}", r.took.as_millis());
+        if r.failed {
+            wrong.push(format!("{name}: {line}"));
+        }
+    }
+    wrong
+}
+
+fn host_goes_through(framed: bool, talkative: bool) {
+    let (site, _browser, mut tools) = at_host(framed, talkative);
+    let mut wrong = faults_of(&mut tools);
+    let r = tools.act(json!([{"do": "click", "el": "Submit application"},
+        {"do": "wait", "text": "Application Received", "ms": 4000}]));
+    if r.failed {
+        wrong.push(r.text.lines().next().unwrap().to_string());
+    }
+    let all = sent(&site);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(all.len(), 1);
+    let cv = "ada-resume.pdf";
+    let right = json!({"name": "Ada Practice", "place": "Foster City, CA", "visa": "Yes",
+        "gender": "Male", "race": "White (Not Hispanic or Latino)", "hybrid": "Yes",
+        "heard": "News outlet", "country": "United States +1", "school": "Texas State University",
+        "files": {"lever": cv, "green": cv, "cover": cv, "matter": cv}});
+    assert_eq!(all[0].1, right);
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn the_hosts_own_markup_goes_through() {
+    host_goes_through(false, false);
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_form_in_another_sites_frame_goes_through() {
+    host_goes_through(true, false);
+}
+
+/// A page is laid out with lists too. Their items were counted as options of the
+/// drop-down that was open, so the answer after the right one was chosen.
+#[test]
+#[ignore = "drives the desktop"]
+fn items_of_the_page_are_no_options() {
+    host_goes_through(false, true);
+}
+
+#[test]
+#[ignore = "drives the desktop"]
+fn a_talkative_frame_goes_through() {
+    host_goes_through(true, true);
+}
+
+/// What was typed to find an answer reads like the answer. A list that closes and
+/// takes nothing was reported as filled in, and the form went out without it.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_choice_that_is_not_taken_is_no_success() {
+    let site = Site::start();
+    let mut tools = Tools::start("");
+    let _browser = Browser::open(&site.url("/host?deaf"));
+    tools.go_to("Join us");
+    tools.act(json!([{"do": "wait", "text": "Submit application"}]));
+    for (name, value) in [
+        ("Country", "United States +1"),
+        ("School", "Texas State University"),
+    ] {
+        let r = tools.act(json!([{"do": "fill", "fields": {name: value}}]));
+        assert!(r.failed, "{name}: {}", r.text);
+        let view = tools.see().text;
+        let line = view.lines().find(|l| l.contains(&format!("\"{name}")));
+        let line = line.unwrap_or_else(|| panic!("no {name} in {view}"));
+        assert!(!line.contains(value), "left in the field: {line}");
+    }
+}
+
+/// Round buttons count as answered once one of them is on, and not before.
+#[test]
+#[ignore = "drives the desktop"]
+fn round_buttons_without_an_answer_are_still_missed() {
+    let (site, _browser, mut tools) = at_host(false, true);
+    let heard = "How did you hear about us?";
+    let r = tools.act(json!([{"do": "fill", "fields": {
+        "I am aware that this is a hybrid role.": "Yes"}},
+        {"do": "click", "el": "Submit application"}]));
+    let said = r.text.lines().next().unwrap().to_string();
+    assert!(
+        r.failed && said.contains("Word of mouth") && said.contains("News outlet"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("\"Yes\"") && !said.contains("\"No\""),
+        "{said}"
+    );
+    tools.act(json!([{"do": "fill", "fields": {heard: "News outlet"}}]));
+    let r = tools.act(json!([{"do": "click", "el": "Submit application"}]));
+    let said = r.text.lines().next().unwrap();
+    assert!(!said.contains("Word of mouth"), "{said}");
+    assert!(sent(&site).is_empty());
+}

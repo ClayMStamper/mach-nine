@@ -392,6 +392,7 @@ cargo test --profile quick --test front  -- --ignored --test-threads 1          
 cargo test --profile quick --test faults -- --ignored --test-threads 1            # things going wrong on purpose
 cargo test --profile quick --test roam   -- --ignored --test-threads 1 --skip claude  # windows and tabs
 cargo test --profile quick --test ground -- --ignored --test-threads 1            # forms
+cargo test --profile quick --test hosted -- --ignored --test-threads 1            # forms as the big hosts build them
 mach9 trace target/forensics                                                      # what they left behind
 ```
 

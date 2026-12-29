@@ -180,7 +180,7 @@ impl Asked {
 
 /// A question without the marks at its end, which some leave out.
 fn bare_question(text: &str) -> &str {
-    text.trim_end_matches(['?', '*', ' '])
+    text.trim_end_matches(['?', '*', '✱', ' '])
 }
 
 /// Only their order says what belongs together. The star of a field that has to
@@ -426,6 +426,8 @@ pub struct Ui {
     unanswered: std::sync::Arc<std::sync::Mutex<HashSet<isize>>>,
     /// Tell only of the page, and nothing of the browser around it.
     pub page_only: bool,
+    /// The last thing aimed at could not be proved: its frame gives no answer.
+    pub misled: bool,
 }
 
 impl Ui {
@@ -501,6 +503,7 @@ impl Ui {
                 tabs_seen: Vec::new(),
                 unanswered: Default::default(),
                 page_only: false,
+                misled: false,
             })
         }
     }
@@ -862,15 +865,7 @@ impl Ui {
         // The next few only, and never one that takes a file away.
         controls.take(3).find(|id| {
             let c = &self.controls[id];
-            let name = squash(&c.name);
-            let says = |words: &[&str]| words.iter().any(|w| name.contains(w));
-            c.kind == "button"
-                && size(c) > 4
-                && (c.rect.top - field.rect.top).abs() < 300
-                && says(&[
-                    "upload", "attach", "choose", "browse", "select", "replace", "add",
-                ])
-                && !says(&["delete", "remove", "autofill"])
+            size(c) > 4 && (c.rect.top - field.rect.top).abs() < 300 && takes_a_file(c)
         })
     }
 
@@ -904,16 +899,79 @@ impl Ui {
             [] => {}
             _ => return Named::Several,
         }
+        match self.nearly_named(&name)[..] {
+            [only] => return Named::Control(only),
+            [] => {}
+            _ => return Named::Several,
+        }
         let wanted = tail(&name);
         let mut asked = self.questions();
         let wanted = bare_question(wanted);
         let is_it = |q: &str| bare_question(q) == wanted;
         asked.retain(|q| !wanted.is_empty() && (is_it(&q.question) || is_it(&q.about)));
         match asked.len() {
-            0 => Named::Nothing,
+            0 => self.said_before(wanted),
             1 => Named::Question(asked.remove(0).answers),
             _ => Named::Several,
         }
+    }
+
+    /// Fields that go by this name but for a star at its end, and file fields,
+    /// whose name goes on with what their button says and what they hold.
+    fn nearly_named(&self, name: &str) -> Vec<u32> {
+        let wanted = bare_question(name);
+        let ids = self.order.iter().filter_map(|line| match line {
+            Line::Control(id) => Some(*id),
+            Line::Text(_) => None,
+        });
+        let fits = |id: &u32| {
+            let c = &self.controls[id];
+            let own = squash(&c.name);
+            let starred = (c.is_field() || c.kind == "group") && bare_question(&own) == wanted;
+            let goes_on = own.strip_prefix(wanted);
+            let goes_on = goes_on.is_some_and(|r| !r.starts_with(char::is_alphanumeric));
+            starred || is_file_field(c) && goes_on
+        };
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let found: Vec<u32> = ids.filter(fits).collect();
+        // The group around a file field shares its name, and knows its buttons.
+        let groups: Vec<u32> = found
+            .iter()
+            .copied()
+            .filter(|id| self.controls[id].kind == "group")
+            .collect();
+        let within = |group: u32| {
+            let around = &self.controls[&group].rect;
+            let mut all = found.iter();
+            all.all(|id| *id == group || contains(around, &self.controls[id].rect))
+        };
+        match groups[..] {
+            [only] if within(only) => groups,
+            _ => found,
+        }
+    }
+
+    /// Fields without a name of their own, by the question in plain text that
+    /// stands before them: one field, or the round buttons that answer it.
+    fn said_before(&self, wanted: &str) -> Named {
+        let lines: Vec<Said> = self
+            .order
+            .iter()
+            .map(|line| match line {
+                Line::Text(text) => Said::Text(squash(text)),
+                Line::Control(id) => {
+                    let c = &self.controls[id];
+                    match c.kind {
+                        "radio" => Said::Choice(*id, squash(&c.name)),
+                        "edit" | "combobox" if c.name.trim().is_empty() => Said::Nameless(*id),
+                        _ => Said::Other,
+                    }
+                }
+            })
+            .collect();
+        said_before(&lines, wanted)
     }
 
     /// The name to call a control by next time, if one name is enough: its own,
@@ -1170,6 +1228,7 @@ impl Ui {
         let (mut spot, mut misses, mut since) = (0, 0, start);
         let new = control.kind == "item";
         let mut history = String::new();
+        self.misled = false;
         let (x, y) = loop {
             sleep(Duration::from_millis(16));
             let next = match id {
@@ -1208,6 +1267,13 @@ impl Ui {
                         crate::trace::event("aimed beside", serde_json::json!({"spot": spot}));
                     }
                     return Ok((x, y));
+                }
+                // Twice the frame's own page, at two spots, and it stays with that.
+                if misses == 3 && spot >= 1 && self.is_its_own_frame(&control, x, y) {
+                    self.misled = true;
+                    return Err(format!(
+                        "{label} cannot be found by the pointer in its frame"
+                    ));
                 }
                 if misses == 4 {
                     (spot, misses, since) = (spot + 1, 0, Instant::now());
@@ -1251,6 +1317,57 @@ impl Ui {
             crate::trace::event("aim", serde_json::json!(history));
         }
         Err(format!("{label} is covered by {:?}", clip(&under, 80)))
+    }
+
+    /// Whether what is said to be at that spot is nothing but the page of the very
+    /// frame that the control is in. Once the page around a frame of another site
+    /// has scrolled, Edge can go on giving that answer for good.
+    fn is_its_own_frame(&self, control: &Control, x: i32, y: i32) -> bool {
+        unsafe {
+            let (Ok(walker), Ok(hit)) = (
+                self.uia.RawViewWalker(),
+                self.uia.ElementFromPoint(POINT { x, y }),
+            ) else {
+                return false;
+            };
+            let mut pages = Vec::new();
+            let mut at = control.handle.clone();
+            for _ in 0..60 {
+                let Ok(parent) = walker.GetParentElement(&at) else {
+                    break;
+                };
+                let kind = parent.CurrentControlType();
+                if kind.is_ok_and(|t| t == UIA_DocumentControlTypeId) {
+                    pages.push(parent.clone());
+                }
+                at = parent;
+            }
+            let same = |a: &IUIAutomationElement| {
+                self.uia.CompareElements(a, &hit).is_ok_and(|s| s.as_bool())
+            };
+            pages.len() > 1 && same(&pages[0])
+        }
+    }
+
+    /// Presses it with the mouse, once it is proved that this will land on it. If
+    /// its frame keeps that from being proved, the control itself is told to act,
+    /// which can reach nothing else.
+    pub fn press(&mut self, control: &Control, id: Option<u32>) -> std::result::Result<(), String> {
+        self.misled = false;
+        let aimed = match id {
+            Some(id) => self.aim(id),
+            None => self.aim_at(control.clone(), None),
+        };
+        match aimed {
+            Ok((x, y)) => {
+                desktop::move_to(x, y, Duration::ZERO);
+                desktop::click(false, 1);
+                Ok(())
+            }
+            // An option is not told to: that takes the focus, which closes its list.
+            Err(_) if self.misled && control.kind != "item" && invoke(control) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// For the record: what was asked for, and all that was there instead.
@@ -1545,7 +1662,7 @@ impl Ui {
         self.glance().1.iter().any(|(_, c)| {
             let beside = c.rect.left < r.right + 40 && c.rect.right > r.left - 40;
             let level = c.rect.top < r.bottom && c.rect.bottom > r.top;
-            c.kind == "text" && beside && level && squash(&c.name) == answer
+            c.kind == "text" && beside && level && says_answer(&squash(&c.name), &answer)
         })
     }
 
@@ -1689,15 +1806,133 @@ impl Ui {
 
     /// Options currently offered by any open list, those scrolled out of its
     /// sight included: half a list is worse than none.
-    pub fn options(&self) -> Vec<Control> {
-        let all = self
-            .page_items()
-            .unwrap_or_else(|| self.gather_now(&self.items).1);
-        all.into_iter()
-            .map(|(_, c)| c)
-            .filter(|c| c.kind == "item" && !c.name.is_empty() && (c.visible || c.on.is_some()))
-            .collect()
+    ///
+    /// Pages are built of lists as well: a question can be an item, and so can each
+    /// of its answers. What can be selected is an option. Where nothing can be, it
+    /// is whatever was not there `before` the list opened.
+    pub fn options(&self, before: &HashSet<Vec<i32>>) -> Vec<Control> {
+        let mut all = self.list_items();
+        all.retain(|(_, c)| {
+            c.kind == "item" && !c.name.is_empty() && (c.visible || c.on.is_some())
+        });
+        if all.iter().any(|(_, c)| c.on.is_some()) {
+            all.retain(|(_, c)| c.on.is_some());
+        } else {
+            all.retain(|(key, _)| !before.contains(key));
+        }
+        all.into_iter().map(|(_, c)| c).collect()
     }
+
+    fn list_items(&self) -> Vec<(Vec<i32>, Control)> {
+        self.page_items()
+            .unwrap_or_else(|| self.gather_now(&self.items).1)
+    }
+
+    /// The items that are there now, before a list is opened.
+    pub fn items_now(&self) -> HashSet<Vec<i32>> {
+        self.list_items().into_iter().map(|(key, _)| key).collect()
+    }
+
+    /// Round buttons of which one is on, so that none of them is unanswered. The
+    /// page says so at once, but of the others it is told only later, or never.
+    pub fn settled_radios(&self) -> HashSet<u32> {
+        let mut settled = HashSet::new();
+        let mut run: Vec<u32> = Vec::new();
+        let mut close = |run: &mut Vec<u32>| {
+            if run.iter().any(|id| self.controls[id].on == Some(true)) {
+                settled.extend(run.iter().copied());
+            }
+            run.clear();
+        };
+        for line in &self.order {
+            match line {
+                Line::Control(id) if self.controls[id].kind == "radio" => run.push(*id),
+                // The words of a choice, and not yet the next question.
+                Line::Text(text)
+                    if run
+                        .last()
+                        .is_some_and(|id| squash(&self.controls[id].name) == squash(text)) => {}
+                _ => close(&mut run),
+            }
+        }
+        close(&mut run);
+        settled
+    }
+}
+
+/// A file field, by what a browser has it say, in English at least.
+pub fn is_file_field(control: &Control) -> bool {
+    control.kind == "button" && squash(&control.name).ends_with("no file chosen")
+}
+
+/// A button that asks for a file, and not one that takes a file away.
+pub fn takes_a_file(control: &Control) -> bool {
+    let name = squash(&control.name);
+    let says = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    control.kind == "button"
+        && says(&[
+            "upload", "attach", "choose", "browse", "select", "replace", "add",
+        ])
+        && !says(&["delete", "remove", "autofill"])
+}
+
+/// What a line of the page is to a question in plain text before it.
+enum Said {
+    Text(String),
+    Choice(u32, String),
+    Nameless(u32),
+    Other,
+}
+
+fn said_before(lines: &[Said], wanted: &str) -> Named {
+    // A short name could be the end of any sentence.
+    if wanted.chars().count() < 8 {
+        return Named::Nothing;
+    }
+    let asks = |text: &str| {
+        let before = bare_question(text).strip_suffix(wanted);
+        before.is_some_and(|b| !b.ends_with(char::is_alphanumeric))
+    };
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        if !matches!(line, Said::Text(text) if asks(text)) {
+            continue;
+        }
+        let mut choices = Vec::new();
+        let mut last = "";
+        for next in &lines[at + 1..] {
+            match next {
+                Said::Nameless(id) if choices.is_empty() => {
+                    found.push(Named::Control(*id));
+                    break;
+                }
+                Said::Choice(id, name) => {
+                    choices.push(*id);
+                    last = name;
+                }
+                Said::Text(text) if !choices.is_empty() && text == last => {}
+                _ => break,
+            }
+        }
+        if choices.len() > 1 {
+            found.push(Named::Question(choices));
+        }
+    }
+    match found.len() {
+        0 => Named::Nothing,
+        1 => found.remove(0),
+        _ => Named::Several,
+    }
+}
+
+/// Whether a drop-down that shows this has that answer. A list of countries may
+/// show no more of its choice than a flag and the number to dial.
+fn says_answer(said: &str, answer: &str) -> bool {
+    let dials = said.len() > 1
+        && said.starts_with('+')
+        && said[1..].chars().all(|c| c.is_ascii_digit())
+        && answer.rsplit(' ').next() == Some(said);
+    said == answer || dials
 }
 
 /// Where a page has to scroll to so that something at `at` is easy to see, both
@@ -1731,7 +1966,10 @@ fn is_worn(control: &Control, text: &Control, hint: &[String]) -> bool {
     let (r, t) = (control.rect, text.rect);
     let level = t.top < r.bottom && t.bottom > r.top;
     // The answer stands before the place to type, or on it.
-    let inside = t.right > r.left - 40 && t.left < r.right;
+    // Beside a picture, such as a flag, it may follow a place to type that has
+    // shrunk to nothing.
+    let room = if r.right - r.left < 60 { 40 } else { 0 };
+    let inside = t.right > r.left - 40 && t.left < r.right + room;
     let (said, name) = (squash(&text.name), squash(&control.name));
     let invites = [
         "select",
@@ -1841,6 +2079,27 @@ pub fn switch(control: &Control) -> bool {
             .handle
             .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
             .and_then(|p| p.Toggle())
+            .is_ok()
+    }
+}
+
+/// Tells a control to do what a press of it would, without any mouse.
+pub fn invoke(control: &Control) -> bool {
+    crate::rest::stir(false);
+    crate::trace::event("told to act", serde_json::json!({"kind": control.kind}));
+    unsafe {
+        if let Ok(p) = control
+            .handle
+            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+        {
+            return p.Invoke().is_ok();
+        }
+        control
+            .handle
+            .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                UIA_LegacyIAccessiblePatternId,
+            )
+            .and_then(|p| p.DoDefaultAction())
             .is_ok()
     }
 }
@@ -2275,6 +2534,57 @@ mod tests {
                     .is_none_or(|l| l > unseen || unseen == 0 || l > most - (out.len() - unseen))
             );
         });
+    }
+
+    #[test]
+    fn a_number_to_dial_stands_for_its_country_only_at_the_end() {
+        assert!(says_answer("united states +1", "united states +1"));
+        assert!(says_answer("+1", "united states +1"));
+        assert!(!says_answer("+1", "united kingdom +44"));
+        assert!(!says_answer("+1", "united states"));
+        assert!(!says_answer("+", "a +"));
+        assert!(!says_answer("states", "united states"));
+    }
+
+    #[test]
+    fn a_field_without_a_name_goes_by_the_question_before_it() {
+        let text = |t: &str| Said::Text(t.into());
+        let choice = |id, name: &str| Said::Choice(id, name.into());
+        let page = [
+            text("which location are you applying for?"),
+            Said::Nameless(6),
+            text("do you require sponsorship? ✱"),
+            Said::Nameless(7),
+            text("is this a hybrid role? ✱"),
+            choice(11, "yes"),
+            text("yes"),
+            choice(12, "no"),
+            text("no how did you hear about us? ✱"),
+            choice(13, "a friend"),
+            choice(14, "the news"),
+            text("anything we should know?"),
+            Said::Other,
+            Said::Nameless(15),
+        ];
+        let of = |wanted| said_before(&page, wanted);
+        assert_eq!(of("which location are you applying for"), Named::Control(6));
+        assert_eq!(of("do you require sponsorship"), Named::Control(7));
+        assert_eq!(of("is this a hybrid role"), Named::Question(vec![11, 12]));
+        assert_eq!(
+            of("how did you hear about us"),
+            Named::Question(vec![13, 14])
+        );
+        // Something else stands between, or it is only part of a word or too short.
+        assert_eq!(of("anything we should know"), Named::Nothing);
+        assert_eq!(of("rid role"), Named::Nothing);
+        assert_eq!(of("w did you hear about us"), Named::Nothing);
+        let twice = [
+            text("your location"),
+            Said::Nameless(1),
+            text("your location"),
+            Said::Nameless(2),
+        ];
+        assert_eq!(said_before(&twice, "your location"), Named::Several);
     }
 
     #[test]

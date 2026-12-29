@@ -1,0 +1,62 @@
+<!doctype html>
+<!-- Pieces of real application forms, with the markup their hosts send: Lever's
+     native lists and required answers, and the three ways of hiding a file field. -->
+<html lang="en"><head><meta charset="utf-8"><title>Join us: Host form</title>
+<style>
+ body{font:16px system-ui;margin:0;color:#111}form{width:640px;margin:0 auto;padding:20px 16px 500px}
+ ul{list-style:none;padding:0;margin:0}.q{margin:26px 0 6px;font-weight:600}
+ select{appearance:none;width:100%;padding:10px;font:inherit;border:1px solid #888;background:#fff}
+ .lever{position:relative;display:inline-block;width:230px;height:40px;border:1px solid #888;text-align:center;line-height:40px;color:#111}
+ .lever input{position:absolute;left:0;top:0;width:230px;height:40px;opacity:0}
+ .hide{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);margin:-1px;padding:0;border:0;white-space:nowrap}
+ .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);margin:-1px;padding:0;border:0;white-space:nowrap}
+ .group{position:relative}.group button{display:block;width:210px;height:30px;margin:5px 0;border-radius:15px}
+ .line{display:flex;justify-content:space-between;height:44px;align-items:center;border-bottom:1px solid #888;cursor:pointer}
+ .phone{display:flex;gap:6px}.phone>div{position:relative}.phone .control{display:flex;width:96px;height:44px;border:1px solid #888;align-items:center}
+ .cell{display:grid;grid-template-columns:0 min-content;flex:1;overflow:hidden;position:relative}.cell>*{grid-area:1/1/2/3}
+ .cell .in{display:inline-grid;grid-template-columns:0 min-content}.cell input{border:0;outline:0;font:inherit;width:100%;min-width:2px;grid-area:1/2;background:0}
+ .single{display:flex;gap:4px;padding-left:6px}.single p{margin:0}.flag{width:18px;height:12px;background:#36c}
+ .menu{position:absolute;top:50px;left:0;width:260px;background:#fff;border:1px solid #888;z-index:9}.menu div{padding:8px}
+ input[type=text]{width:100%;box-sizing:border-box;padding:9px;font:inherit}
+</style></head><body><form id="form" novalidate>
+<h1>Host form</h1>
+<div class="q">Full name</div><input type="text" id="name" aria-label="Full name">
+<ul><li><div class="q">Which location are you applying for?</div><div><select id="place"><option value="">Select...</option><option>Foster City, CA</option><option>Seattle, WA</option></select></div></li>
+<li><div class="q">Do you require sponsorship?<span>&#10033;</span></div><div><select id="visa" required><option value="">Select...</option><option>Yes</option><option>No</option></select></div></li></ul>
+<div><label><div class="q">Gender</div><div><select id="gender"><option value="">Select ...</option><option>Male</option><option>Female</option><option>Decline to self-identify</option></select></div></label></div>
+<div><label><div class="q">Race<a title="Click to see details about each option." href="javascript:void(0)">i</a></div><div><select id="race"><option value="">Select ...</option><option>Hispanic or Latino</option><option>White (Not Hispanic or Latino)</option><option>Black or African American (Not Hispanic or Latino)</option><option>Decline to self-identify</option></select></div></label></div>
+<div class="q">I am aware that this is a hybrid role.<span>&#10033;</span></div>
+<ul id="hybrid"><li><label><input type="radio" name="hybrid" value="Yes" required><span>Yes</span></label></li><li><label><input type="radio" name="hybrid" value="No" required><span>No</span></label></li></ul>
+<div class="q">How did you hear about us?<span>&#10033;</span></div>
+<ul id="heard"><li><label><input type="radio" name="heard" value="Word of mouth" required><span>Word of mouth</span></label></li><li><label><input type="radio" name="heard" value="News outlet" required><span>News outlet</span></label></li><li><label><input type="radio" name="heard" value="Somewhere else" required><span>Somewhere else</span></label></li></ul>
+<ul><li><label><div class="q">Resume/CV <span>&#10033;</span></div><div><a href="#" class="lever"><span>ATTACH RESUME/CV</span><input type="file" id="lever" tabindex="-1"></a><span class="shown"></span></div></label></li></ul>
+<div role="group" aria-labelledby="up1" class="group"><div id="up1" class="q">Transcript<span>*</span></div><div><div><button type="button">Attach</button><label class="hide" for="green">Attach</label><input id="green" class="hide" type="file"></div><button type="button">Dropbox</button><button type="button">Enter manually</button></div><span class="shown"></span></div>
+<div role="group" aria-labelledby="up2" class="group"><div id="up2" class="q">Cover Letter</div><div><div><button type="button">Attach</button><label class="hide" for="cover">Attach</label><input id="cover" class="hide" type="file"></div><button type="button">Dropbox</button><button type="button">Enter manually</button></div><span class="shown"></span></div>
+<label style="display:flex;flex-direction:column;position:relative"><span class="q">Portfolio</span><span class="line"><span class="shown">PDF or Word, up to 4 MB</span><span>Choose file</span><input type="file" id="matter" class="sr" required></span></label>
+<div class="q">Phone</div><div class="phone"><div id="shell"><label id="lc" for="country">Country<span aria-hidden="true">*</span></label><div class="control"><div class="cell"><div class="holder" id="hold"></div><div class="in"><input id="country" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-invalid="false" aria-labelledby="lc" aria-required="true" aria-describedby="hold" autocomplete="off" style="width:100%"></div></div><button type="button" tabindex="-1" aria-label="Toggle flyout">v</button></div></div></div>
+<div class="q" id="ls">School<span>*</span></div><div id="school-box" style="position:relative"><input type="text" id="school" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-labelledby="ls" autocomplete="off"></div>
+<p id="said" role="alert"></p><p><button type="submit">Submit application</button></p>
+</form><script>
+const $ = id => document.getElementById(id), form = $('form'), files = {};
+for (const g of document.querySelectorAll('.group')) g.querySelector('button').onclick = () => g.querySelector('input').click();
+for (const f of document.querySelectorAll('input[type=file]')) f.onchange = () => { files[f.id] = f.files[0]?.name; const box = f.closest('.group, li, label'); box.querySelector('.shown').textContent = files[f.id];
+  if (box.matches('.group')) box.children[1].remove(); };
+let country = '';
+{ const input = $('country'), shell = $('shell'), all = ['Canada +1', 'United Kingdom +44', 'United States +1']; let menu;
+  const close = () => { menu?.remove(); menu = null; input.setAttribute('aria-expanded', 'false'); };
+  const choose = o => { if (location.search.includes("deaf")) { close(); return; } country = o; input.value = ''; shell.querySelector('.single')?.remove(); $('hold')?.remove(); const s = document.createElement('div'); s.className = 'single'; s.innerHTML = `<div class="flag"></div><p>${o.split(' ').pop()}</p>`; shell.querySelector('.cell').prepend(s); close(); };
+  const draw = () => { menu?.remove(); menu = document.createElement('div'); menu.className = 'menu'; menu.setAttribute('role', 'listbox'); for (const o of all.filter(o => o.toLowerCase().includes(input.value.toLowerCase()))) { const e = document.createElement('div'); e.setAttribute('role', 'option'); e.tabIndex = -1; e.textContent = o; e.onmousedown = ev => ev.preventDefault(); e.onclick = () => choose(o); menu.append(e); } shell.append(menu); input.setAttribute('aria-expanded', 'true'); };
+  shell.querySelector('.control').onmousedown = e => { if (e.target !== input) e.preventDefault(); input.focus(); menu ? close() : draw(); }; input.oninput = draw; input.onblur = () => { input.value = ''; close(); };
+  input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const first = menu?.querySelector('[role=option]'); if (first) choose(first.textContent); } if (e.key === 'Escape') close(); }; }
+// Asks a server that takes its time, and says nothing but that it is loading. What is
+// chosen stays in the field; what is only typed looks the same there, and is no answer.
+let school = '';
+{ const input = $('school'), box = $('school-box'); let menu, asked = 0; const close = () => { menu?.remove(); menu = null; };
+  input.oninput = async () => { const mine = ++asked; school = ''; close(); if (!input.value) return; menu = document.createElement('div'); menu.className = 'menu'; menu.textContent = 'Loading...'; box.append(menu);
+    await new Promise(r => setTimeout(r, 3200)); if (mine !== asked) return; menu.textContent = ''; menu.setAttribute('role', 'listbox');
+    for (const o of ['Texas State Technical College', 'Texas State University', 'University of Texas'].filter(o => o.toLowerCase().includes(input.value.toLowerCase()))) { const e = document.createElement('div'); e.setAttribute('role', 'option'); e.textContent = o; e.onmousedown = ev => ev.preventDefault(); e.onclick = () => { close(); if (location.search.includes('deaf')) return; school = input.value = o; }; menu.append(e); } };
+  input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); menu?.querySelector('[role=option]')?.click(); } }; }
+form.onsubmit = async e => { e.preventDefault(); const one = n => form.querySelector(`[name=${n}]:checked`)?.value;
+  const state = {name: $('name').value, place: $('place').value, visa: $('visa').value, gender: $('gender').value, race: $('race').value, hybrid: one('hybrid'), heard: one('heard'), country, school, files};
+  await fetch('/submit/host', {method: 'POST', body: JSON.stringify(state)}); document.body.innerHTML = '<h2>Application Received!</h2>'; };
+</script></body></html>

@@ -42,6 +42,13 @@ fn text_of(window: HWND) -> String {
 
 impl App {
     fn open(script: Value, env: &[(&str, &str)]) -> Self {
+        // There is only ever one, and it is found by its class. With the user's own
+        // open, all of this would be typed into that, and sent to the real Claude.
+        let open = unsafe { FindWindowW(w!("MachNineBar"), None) }.unwrap_or_default();
+        assert!(
+            open.is_invalid(),
+            "Mach Nine is open: close it first, or these tests would drive that one"
+        );
         let mut stage = Stage::new(script);
         for (name, value) in env {
             stage.env.push((name.to_string(), value.to_string()));
