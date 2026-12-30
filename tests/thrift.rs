@@ -259,3 +259,20 @@ fn other_words_than_expected_are_said_soon() {
     assert_eq!(stage.ledger().last().unwrap().0, "done");
     assert!(shown.took.as_secs() < 16, "{:?}", shown.took);
 }
+
+/// "Website" was a box to tick, for where one heard of the job. The saved address did
+/// not go into it, and that cost a turn on a real form.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_saved_address_is_nothing_to_tick() {
+    let steps = json!([{"do": "fill", "fields": {"Anything else?": "No"}},
+        {"do": "finish", "status": "ask", "say": "enough"}]);
+    let answers = "Full name = Ada Practice\nWebsite = https://example.test/ada\n";
+    let (site, _browser, stage, list) =
+        applying(answers, json!([{"do": [{"act": steps}]}]), &["/host?stall"]);
+    let shown = stage.play(&["--each", &list, "apply at {}"], &[]);
+    println!("{}", shown.text);
+    assert!(!shown.text.contains("did not go in"), "{}", shown.text);
+    assert!(shown.text.contains("enough"), "{}", shown.text);
+    assert!(site.received().is_empty());
+}

@@ -186,6 +186,8 @@ struct Server {
     doubted: Option<(String, Vec<String>)>,
     /// What was on the page just before the last final press.
     before_press: Option<String>,
+    /// When something was last done that may bring up another page.
+    stirred: Option<Instant>,
 }
 
 /// One step of a way worth taking again.
@@ -929,6 +931,12 @@ impl Server {
             }
             self.note("pressed", "");
         }
+        if !matches!(
+            action,
+            "wait" | "read" | "point" | "remember" | "scroll" | "focus" | "finish"
+        ) {
+            self.stirred = Some(Instant::now());
+        }
         // Noted before it happens: afterwards the page may be another one.
         match action {
             "click" => {
@@ -1351,6 +1359,9 @@ impl Server {
             return Ok(());
         }
         let start = Instant::now();
+        // A long page has it, only not in sight. Just after something was done, the next
+        // page may have the same words where this one had them, so not at once then.
+        let settled = self.stirred.is_none_or(|t| t.elapsed() > ms(4000));
         let mut away: Option<Instant> = None;
         let mut woken = false;
         while start.elapsed() < most {
@@ -1363,9 +1374,7 @@ impl Server {
                 self.ui.shows(text)
             } else {
                 either(text).any(|t| self.ui.shows(t))
-                    // A long page has it, only not in sight. Not at once: the
-                    // next page may have the same words where this one had them.
-                    || (start.elapsed() > ms(4000) && self.is_further_down(text))
+                    || ((settled || start.elapsed() > ms(4000)) && self.is_further_down(text))
             };
             if there && !gone {
                 if woken {
@@ -1994,6 +2003,7 @@ pub fn serve() {
         doubted: None,
         guided: Vec::new(),
         before_press: None,
+        stirred: None,
     };
     show::open(server.state.clone());
     let mut out = std::io::stdout().lock();

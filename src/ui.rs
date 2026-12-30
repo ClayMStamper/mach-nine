@@ -959,6 +959,36 @@ impl Ui {
         if !fields.is_empty() {
             found = fields;
         }
+        // A heading around one field may share its name, but for a star. The field is
+        // what takes text.
+        let group = |id: &u32| self.controls[id].kind == "group";
+        if !found.is_empty() {
+            let mut all = found.clone();
+            if found.iter().all(group) {
+                let starred = |id: &u32| {
+                    let c = &self.controls[id];
+                    matches!(c.kind, "edit" | "combobox")
+                        && bare_question(&squash(&c.name)) == bare_question(&name)
+                };
+                let ids = self.order.iter().filter_map(|line| match line {
+                    Line::Control(id) => Some(*id),
+                    Line::Text(_) => None,
+                });
+                all.extend(ids.filter(starred));
+            }
+            let text = |id: &&u32| matches!(self.controls[id].kind, "edit" | "combobox");
+            let mut texts = all.iter().filter(text);
+            if let (Some(&one), None) = (texts.next(), texts.next()) {
+                let inner = &self.controls[&one].rect;
+                let around = |id: &u32| {
+                    let r = &self.controls[id].rect;
+                    group(id) && r.top <= inner.top && r.bottom >= inner.bottom
+                };
+                if all.iter().all(|id| *id == one || around(id)) {
+                    found = vec![one];
+                }
+            }
+        }
         match found[..] {
             [only] => return Named::Control(only),
             [] => {}

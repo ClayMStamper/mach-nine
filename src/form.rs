@@ -205,12 +205,21 @@ fn write(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> Ou
     }
     // A tab would leave the field, and take the rest of the text with it.
     let text = &text.replace('\t', "    ");
+    let old = ui::value_now(control).unwrap_or_default();
     type_over(ui, id, text)?;
     // A long text takes a while to arrive on a busy PC. As long as there is more of it
-    // each time, it is on its way.
-    let mut last = String::new();
+    // each time, it is on its way. A page may also stand still with the first part of it,
+    // or before it took any, and the rest must not be left to land in the next field.
+    let mut last = old.clone();
     let (start, mut changed) = (Instant::now(), Instant::now());
-    while changed.elapsed() < Duration::from_millis(400) && start.elapsed().as_secs() < 15 {
+    let patience = |last: &str| {
+        Duration::from_millis(if arriving(&old, last, text) {
+            2500
+        } else {
+            400
+        })
+    };
+    while changed.elapsed() < patience(&last) && start.elapsed().as_secs() < 15 {
         let now = ui::value_now(control).unwrap_or_default();
         if took(text, &now) {
             return Ok(());
@@ -224,6 +233,17 @@ fn write(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> Ou
         "{label} reads {:?} after typing {text:?}",
         ui::clip(&last, 80)
     ))
+}
+
+/// What a field holds may be on its way to the text: nothing has come of it yet, or the
+/// first part has.
+fn arriving(old: &str, now: &str, text: &str) -> bool {
+    let plain = |s: &str| {
+        let s = desktop::one_line_end(s).replace('\u{a0}', " ");
+        s.trim_end().to_string()
+    };
+    let (old, now) = (plain(old), plain(now));
+    now == old || plain(text).starts_with(&now)
 }
 
 /// Year, month and day of `2027-02-01`.
@@ -378,6 +398,23 @@ fn meant(names: &[&str], text: &str) -> Option<usize> {
     };
     if let Some(longer) = only(&begins) {
         return Some(longer);
+    }
+    // Among places, "Texas" is "Texas, USA", and not "Texas City, TX, USA". Only where all
+    // that begin like it are places: "Yes, now" and "Yes and later" are not.
+    let answer = ["yes", "no"].contains(&bare.split(' ').next().unwrap_or(""));
+    let alike: Vec<String> = names
+        .iter()
+        .map(|n| squash(n))
+        .filter(|n| begins(n))
+        .collect();
+    if !answer
+        && alike.iter().all(|n| n.contains(','))
+        && let Some(place) = only(&|name| {
+            let rest = name.strip_prefix(&wanted);
+            rest.is_some_and(|r| r.starts_with(','))
+        })
+    {
+        return Some(place);
     }
     // There are many ways of not saying, and they all say the same.
     let unsaid = |s: &str| {
@@ -542,13 +579,18 @@ fn choose(ui: &mut Ui, id: u32, control: &Control, label: &str, text: &str) -> O
         || ui.options(&before).is_empty() && until(2000, || look(ui));
     let found = found || pick(&seen, text).is_some();
     if !found {
-        // Nothing matched the search, so see what there is without one.
+        // Nothing matched the search, so see what there is without one. Some lists have
+        // nothing to say then: what the search did find is worth telling.
+        let found = std::mem::take(&mut seen);
         if ui::value_now(control).is_some_and(|v| !v.is_empty()) {
             type_over(ui, id, "")?;
             until(700, || {
                 seen = ui.options(&before);
                 !seen.is_empty()
             });
+        }
+        if seen.is_empty() {
+            seen = found;
         }
         // The search may be stricter than we are, about a hyphen say.
         if pick(&seen, text).is_none() {
@@ -814,6 +856,28 @@ mod tests {
         assert_eq!(meant(&two, "Rather not"), None);
         assert_eq!(meant(&["Yes", "I prefer not to answer"], "No"), None);
         assert_eq!(meant(&["C", "C#", "C++"], "C#"), Some(1));
+    }
+
+    #[test]
+    fn a_place_goes_before_those_that_begin_like_it() {
+        let texas = ["Texas City, TX, USA", "Texas, USA", "Texarkana, TX, USA"];
+        assert_eq!(meant(&texas, "Texas"), Some(1));
+        assert_eq!(meant(&["Paris, TX, USA", "Paris, France"], "Paris"), None);
+        // Not where it is no place, or may be none.
+        let ways = ["Yes, with sponsorship", "Yes and no, it depends"];
+        assert_eq!(meant(&ways, "Yes"), None);
+        assert_eq!(meant(&["Texas, USA", "Texas or nearby"], "Texas"), None);
+    }
+
+    #[test]
+    fn a_text_is_on_its_way_until_something_else_is_there() {
+        let text = "I've always\n\nenjoyed it";
+        for now in ["", "old", "I'v", "I've always\r\n", "I've\u{a0}always"] {
+            assert!(arriving("old", now, text), "{now:?}");
+        }
+        for now in ["oldI'v", "I've  ", "x", "I've always been"] {
+            assert_eq!(arriving("old", now, text), now == "I've  ", "{now:?}");
+        }
     }
 
     #[test]

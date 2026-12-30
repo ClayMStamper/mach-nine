@@ -204,6 +204,17 @@ All in 1.3.0, over eight application hosts. `tests/ground/host.html` copies the 
 | A list with the focus on its option, "covered" for the browser, was given up | Enter counts there too, and a list that stays open is closed | by hand, on two real forms that were not sent |
 | The hand that had just allowed something moved the mouse, and stopped the list | The pointer has to rest for 0.7 seconds first, 6 at most | none: it takes a hand |
 
+## From twenty more real forms (1.3.2)
+
+| What went wrong | What happens now | Test |
+| --- | --- | --- |
+| The page stood still for more than 0.4 seconds while a long answer arrived. The first letters were called a failure, and the next field was begun with the rest still on its way | As long as the field holds the beginning of the text, or what it held before, it gets 2.5 seconds of standstill | `hosted`: a_long_answer_may_take_its_time; unit |
+| "Texas" fitted "Texas, USA" and "Texas City, TX, USA", so neither was chosen | Where all that begin alike are places, the one with nothing before its first comma is meant. "Paris, TX" and "Paris, France" are still two | `hosted`: a_state_is_found_among_towns; unit |
+| "Nothing was offered", though the search had found something: it had been cleared by then | What the search found is told | the same |
+| "Phone" was the heading and the field, so it was neither | The one field inside a heading of its name is meant | `hosted`: a_field_goes_before_the_heading_around_it |
+| A saved "Website" was to go into a box to tick | Only yes and no go into those | `thrift`: a_saved_address_is_nothing_to_tick |
+| Waiting for a button further down the page took 4 seconds each time | At once, unless something was done in the last 4 seconds that may bring up another page | seen in the times of the tests above |
+
 ## Known and left
 
 - One application showed no confirmation after Submit, and its form was still there two

@@ -607,3 +607,15 @@ faults, and each was found by stopping the list and trying that one field by han
   page that this item did not bring.
 - A hand that had just allowed something was still on the mouse, and that stopped the list. Now
   the pointer has to come to rest first.
+
+**v13.2, 1.3.2. Twenty more.** 31,600 tokens each, half of them near 20,000 or less, all sent on
+the first run. The gain came from the list: every form read beforehand with all its choices, and a
+note of what goes in by itself. The five dearest had one thing in common, a field that was called
+wrong while it was right or nearly so:
+
+- **Half of an answer is not a wrong answer.** What a field holds is now compared with where it
+  was and where it is going. Only something else, or a long standstill, is a failure.
+- **Say what you saw, not what is left.** A search was cleared before its results were reported, so
+  the model was told that there were none, and had to look for itself.
+- **A name may stand on the house and on the door.** One field inside a heading of the same name is
+  no riddle.

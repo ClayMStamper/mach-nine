@@ -396,3 +396,59 @@ fn a_complaint_after_submit_is_heard_at_once() {
     assert!(r.failed && line.contains("needs corrections"), "{line}");
     assert!(r.took.as_millis() < 9000, "{} ms", r.took.as_millis());
 }
+
+/// The page stood still while a long answer was on its way in, and the half of it that
+/// was there was called a failure. What came next must not get the other half.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_long_answer_may_take_its_time() {
+    let (_site, _browser, mut tools) = at_host_with("stall");
+    let long = "I've always enjoyed the point where separate systems come together. ".repeat(12);
+    let long = format!("{}\n\nThat is why.", long.trim_end());
+    let r = tools.act(json!([{"do": "fill", "fields": {
+        "Why us?": long, "Anything else?": "No, thank you"}}]));
+    println!(
+        "   {} ms: {}",
+        r.took.as_millis(),
+        r.text.lines().next().unwrap()
+    );
+    assert!(!r.failed, "{}", r.text);
+    let view = tools.see().text;
+    assert!(view.contains("\"No, thank you\""), "{view}");
+    let r = tools.act(json!([{"do": "read", "text": "Why us"}]));
+    assert!(!r.failed, "{}", r.text);
+}
+
+/// A search for a state finds towns that begin like it. The state is meant, and where
+/// nothing is for certain, the reply says what there was to choose from.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_state_is_found_among_towns() {
+    let (_site, _browser, mut tools) = at_host_with("stall");
+    let fill = |tools: &mut Tools, name: &str, value: &str| {
+        let r = tools.act(json!([{"do": "fill", "fields": {name: value}}]));
+        let line = r.text.lines().next().unwrap().to_string();
+        println!("   {value}: {} ms: {line}", r.took.as_millis());
+        (r.failed, line)
+    };
+    let home = "Where do you live?";
+    let (failed, said) = fill(&mut tools, home, "Paris");
+    assert!(
+        failed && said.contains("Paris, France") && said.contains("Paris, TX"),
+        "{said}"
+    );
+    let (failed, said) = fill(&mut tools, home, "Texas");
+    assert!(!failed, "{said}");
+    let view = tools.see().text;
+    assert!(view.contains("\"Texas, USA\""), "{view}");
+}
+
+/// A heading has the name of the one field under it. The field is meant.
+#[test]
+#[ignore = "drives the desktop"]
+fn a_field_goes_before_the_heading_around_it() {
+    let (_site, _browser, mut tools) = at_host_with("stall");
+    println!("{}", tools.see().text);
+    let r = tools.act(json!([{"do": "fill", "fields": {"Phone": "5125550147"}}]));
+    assert!(!r.failed, "{}", r.text);
+}

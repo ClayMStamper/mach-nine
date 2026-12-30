@@ -209,6 +209,16 @@ pub fn places(ui: &Ui, answers: &[Answer]) -> Vec<Place> {
         let mut certain = true;
         for name in plainly.chain(fitting) {
             let one = match ui.named(name) {
+                // "Website" may be a box to tick, for where one heard of the job.
+                Named::Control(id)
+                    if ui.controls[&id].kind == "checkbox"
+                        && !matches!(
+                            plain(&answer.value).as_str(),
+                            "yes" | "no" | "true" | "false"
+                        ) =>
+                {
+                    continue;
+                }
                 Named::Control(id) if ui.takes(id, file) => {
                     (ui.controls[&id].name.clone(), id, false)
                 }
