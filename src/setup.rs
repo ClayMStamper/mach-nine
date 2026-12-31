@@ -60,6 +60,8 @@ fn note(name: &str, kind: REG_VALUE_TYPE, value: &[u8]) -> Result<()> {
 pub fn install() -> std::result::Result<String, String> {
     let here = std::env::current_exe().map_err(|e| e.to_string())?;
     let app = here.with_file_name("mach9-app.exe");
+    // From the installer, which has a way of its own to take everything out again.
+    let remover = Some(here.with_file_name("Uninstall.exe")).filter(|p| p.is_file());
     if !app.is_file() {
         return Err(format!(
             "{} is missing. Install Mach Nine again.",
@@ -88,7 +90,10 @@ pub fn install() -> std::result::Result<String, String> {
             ),
             (
                 "UninstallString",
-                format!("\"{}\" uninstall", here.display()),
+                match &remover {
+                    Some(remover) => format!("\"{}\"", remover.display()),
+                    None => format!("\"{}\" uninstall", here.display()),
+                },
             ),
         ] {
             note(name, REG_SZ, &words(text))?;
@@ -103,6 +108,10 @@ pub fn install() -> std::result::Result<String, String> {
 }
 
 pub fn uninstall() -> std::result::Result<String, String> {
+    let here = std::env::current_exe().map_err(|e| e.to_string())?;
+    if here.with_file_name("Uninstall.exe").is_file() {
+        return Err("This one came with the installer. Remove it in Windows under Settings, Apps, Installed apps.".into());
+    }
     for at in shortcuts().map_err(|e| e.to_string())? {
         if at.exists() {
             std::fs::remove_file(&at).map_err(|e| format!("{}: {e}", at.display()))?;

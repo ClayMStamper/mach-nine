@@ -10,14 +10,22 @@ runtime.
 
 ## Install
 
-You need Windows 10 (2004 or later) or Windows 11, [Rust](https://rustup.rs),
-and the Claude CLI installed natively (`claude.exe`) and signed in.
+You need Windows 10 (2004 or later) or Windows 11, 64-bit, and the Claude CLI
+installed natively (`claude.exe`) and signed in.
+
+Download **MachNine-Setup.exe** from the
+[latest release](https://github.com/ClayMStamper/mach-nine/releases/latest) and run it. It
+installs for your Windows account, without administrator rights: into the Start menu, on the
+desktop and on your `PATH`. Run a newer one to update. It is not signed, so Windows may warn
+you first; the release names its SHA-256.
+
+Or build it yourself, with [Rust](https://rustup.rs):
 
 ```powershell
 cargo install --git https://github.com/ClayMStamper/mach-nine
 ```
 
-To have it as an app, without a terminal, put it into the Start menu once:
+To have that one as an app too, without a terminal, put it into the Start menu once:
 
 ```powershell
 mach9 install
@@ -442,6 +450,21 @@ record (5 for the list of addresses; `MACH9_KIND` is `careers` or `apply`).
 retrains the network on made-up screens.
 
 Not affiliated with Anthropic or OpenAI.
+
+## Make a release
+
+Raise the version in `Cargo.toml`, commit, and push a tag of the same number:
+
+```powershell
+git tag v1.4.0
+git push origin v1.4.0
+```
+
+[The workflow](.github/workflows/release.yml) tests it, builds the installer, installs and
+removes it once on a clean Windows, and only then publishes the release. Started by hand from
+the Actions page it does all but publish, and leaves the installer there to download.
+`installer\build.ps1` builds the same installer on your own PC. The tests that drive a real
+desktop do not run there: run them yourself first.
 
 ## License
 

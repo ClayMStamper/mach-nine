@@ -1,7 +1,9 @@
 //! Answers that need no thought. `~/.mach9/answers.txt` has one on each line:
 //!
-//!     Email | Email address = ada@example.test
-//!     *authorized to work*in the United States* = Yes
+//! ```text
+//! Email | Email address = ada@example.test
+//! *authorized to work*in the United States* = Yes
+//! ```
 //!
 //! On the left is what a form calls it, word for word but for case and stars. `*`
 //! stands for anything. In a list they go in without the model typing them; it is
